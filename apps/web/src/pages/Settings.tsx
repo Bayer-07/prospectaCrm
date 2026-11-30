@@ -1,7 +1,7 @@
 import { FormEvent, useEffect, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Navigate, useParams, useSearchParams } from 'react-router-dom';
-import { AlertTriangle, BookOpen, Check, Copy, ExternalLink, FileText, KeyRound, LockKeyhole, Mail, MoreHorizontal, Pencil, Play, Plus, QrCode, RefreshCw, RotateCcw, ShieldCheck, Smartphone, Trash2, Unplug, UploadCloud, UserPlus, Users } from 'lucide-react';
+import { AlertTriangle, BookOpen, CalendarClock, Check, Copy, ExternalLink, FileText, KeyRound, LockKeyhole, Mail, MoreHorizontal, Pencil, Play, Plus, QrCode, RefreshCw, RotateCcw, ShieldCheck, Smartphone, Trash2, Unplug, UploadCloud, UserPlus, Users } from 'lucide-react';
 import { AiIcon, McpIcon, PeopleIcon } from '../icons';
 import { api, dateTime, formatPhone, type Envelope } from '../lib/api';
 import { Button, Empty, Field, Modal, PageLoading, SelectField, Status } from '../components/ui';
@@ -9,6 +9,13 @@ import { useAuth } from '../App';
 import { toast } from '../lib/toast';
 import { UserAvatar } from '../components/UserAvatar';
 import { TeamColorPicker } from '../components/TeamColorPicker';
+import {
+  CAMPAIGN_SENDING_WINDOW_QUERY_KEY,
+  describeSendingWindow,
+  useCampaignSendingWindow,
+  WEEKDAY_LABELS,
+  type CampaignSendingWindowSettings,
+} from '../components/CampaignSendingWindow';
 
 type Team = { id: string; name: string; color: string; isDefault?: boolean; _count?: { memberships: number; conversations: number; instanceAccess: number } };
 type User = { id: string; name: string; email: string; status: string; lastLoginAt?: string; profilePhotoId?: string | null; profilePhoto?: { createdAt?: string } | null; role: { id: string; key: string; name: string }; teams: Team[] };
@@ -51,9 +58,9 @@ export function SettingsPage() {
   if (requestedTab === 'webhooks') return <Navigate to="/integracoes/webhooks" replace />;
   if (requestedTab === 'api-docs') return <Navigate to="/integracoes/swagger" replace />;
   if (requestedTab === 'whatsapp') return <Navigate to="/conexoes" replace />;
-  const tab = requestedTab && ['users', 'teams', 'roles'].includes(requestedTab) ? requestedTab : 'users';
+  const tab = requestedTab && ['users', 'teams', 'roles', 'campaigns'].includes(requestedTab) ? requestedTab : 'users';
   const selectTab = (next: string) => setSearchParams({ tab: next }, { replace: true });
-  return <div className="settings-layout"><aside className="settings-nav"><button type="button" className={tab === 'users' ? 'active' : ''} onClick={() => selectTab('users')}><Users size={16} />Usuários</button><button type="button" className={tab === 'teams' ? 'active' : ''} onClick={() => selectTab('teams')}><PeopleIcon size={16} />Equipes e filas</button><button type="button" className={tab === 'roles' ? 'active' : ''} onClick={() => selectTab('roles')}><ShieldCheck size={16} />Papéis e permissões</button></aside><section className="settings-content">{tab === 'users' && <UsersSettings />}{tab === 'teams' && <TeamsSettings />}{tab === 'roles' && <RolesSettings />}</section></div>;
+  return <div className="settings-layout"><aside className="settings-nav"><button type="button" className={tab === 'users' ? 'active' : ''} onClick={() => selectTab('users')}><Users size={16} />Usuários</button><button type="button" className={tab === 'teams' ? 'active' : ''} onClick={() => selectTab('teams')}><PeopleIcon size={16} />Equipes e filas</button><button type="button" className={tab === 'roles' ? 'active' : ''} onClick={() => selectTab('roles')}><ShieldCheck size={16} />Papéis e permissões</button><button type="button" className={tab === 'campaigns' ? 'active' : ''} onClick={() => selectTab('campaigns')}><CalendarClock size={16} />Horário de campanhas</button></aside><section className="settings-content">{tab === 'users' && <UsersSettings />}{tab === 'teams' && <TeamsSettings />}{tab === 'roles' && <RolesSettings />}{tab === 'campaigns' && <CampaignSendingWindowSettingsPanel />}</section></div>;
 }
 
 export function ConnectionsPage() {
@@ -342,6 +349,68 @@ function AiKnowledgeBase({ enabled, apiKeyConfigured }: Readonly<{ enabled: bool
     <div className="ai-knowledge-privacy"><ShieldCheck size={15} /><span>Os documentos são enviados à OpenAI para indexação vetorial. O BZS One mantém a cópia original no armazenamento interno e remove ambas ao excluir.</span></div>
     {documentContent}
   </section>;
+}
+
+const CAMPAIGN_WEEKDAY_ORDER = [1, 2, 3, 4, 5, 6, 0];
+
+function CampaignSendingWindowSettingsPanel() {
+  const { user } = useAuth();
+  const isAdmin = user?.roleKey === 'admin';
+  const client = useQueryClient();
+  const settings = useCampaignSendingWindow();
+  const [form, setForm] = useState<Pick<CampaignSendingWindowSettings, 'start' | 'end' | 'days'> | null>(null);
+  const save = useMutation({
+    mutationFn: (window: Pick<CampaignSendingWindowSettings, 'start' | 'end' | 'days'>) => api<Envelope<CampaignSendingWindowSettings>>('/settings/campaigns/sending-window', {
+      method: 'PATCH',
+      body: JSON.stringify(window),
+    }),
+    onSuccess: (result) => {
+      client.setQueryData(CAMPAIGN_SENDING_WINDOW_QUERY_KEY, result.data);
+      setForm(null);
+      void client.invalidateQueries({ queryKey: ['campaigns'] });
+      toast.success('Horário de envio das campanhas salvo.');
+    },
+  });
+  if (settings.isLoading || !settings.data) return <PageLoading />;
+  const current = form || { start: settings.data.start, end: settings.data.end, days: settings.data.days };
+  const update = (patch: Partial<typeof current>) => setForm({ ...current, ...patch });
+  const toggleDay = (day: number) => update({
+    days: current.days.includes(day) ? current.days.filter((item) => item !== day) : [...current.days, day].sort((a, b) => a - b),
+  });
+  let error = '';
+  if (!current.start || !current.end) error = 'Informe os horários de início e término.';
+  else if (current.end <= current.start) error = 'O horário de término deve ser posterior ao horário de início.';
+  else if (!current.days.length) error = 'Selecione ao menos um dia da semana.';
+  const status = settings.data.open
+    ? 'Dentro do horário agora: campanhas em execução estão enviando.'
+    : `Fora do horário agora. Campanhas em execução retomam em ${dateTime(settings.data.nextOpenAt)}.`;
+
+  return <>
+    <div className="settings-heading"><div><h2>Horário de campanhas</h2><p>Defina quando as campanhas podem enviar mensagens. Fora desse horário os envios pausam e retomam automaticamente na próxima abertura.</p></div></div>
+    <section className="ai-provider-card">
+      <div className="ai-provider-card-header">
+        <div className="ai-provider-icon"><CalendarClock size={19} /></div>
+        <div><h3>Janela de envio</h3><p>Vale para campanhas de WhatsApp e de e-mail. Horário de {settings.data.timeZone.replace('_', ' ')}.</p></div>
+      </div>
+      <div className="ai-provider-grid">
+        <Field label="Início dos envios" type="time" value={current.start} disabled={!isAdmin} onChange={(event) => update({ start: event.target.value })} required />
+        <Field label="Término dos envios" type="time" value={current.end} disabled={!isAdmin} onChange={(event) => update({ end: event.target.value })} required />
+      </div>
+      <fieldset className="campaign-window-days" disabled={!isAdmin}>
+        <legend>Dias permitidos</legend>
+        <div className="segmented">
+          {CAMPAIGN_WEEKDAY_ORDER.map((day) => <button key={day} type="button" className={current.days.includes(day) ? 'active' : ''} aria-pressed={current.days.includes(day)} onClick={() => toggleDay(day)}>{WEEKDAY_LABELS[day]}</button>)}
+        </div>
+      </fieldset>
+      {error ? <p className="campaign-window-error" role="alert">{error}</p> : <p className="campaign-window-summary">{describeSendingWindow(current)}</p>}
+    </section>
+    <div className="campaign-schedule-note"><CalendarClock size={17} /><span><strong>{status}</strong> Ao iniciar ou retomar uma campanha fora do horário, a plataforma pede confirmação; confirmado, os envios seguem até a próxima abertura.</span></div>
+    <div className="ai-settings-actions">
+      {!isAdmin && <small className="campaign-window-readonly">Somente administradores podem alterar o horário.</small>}
+      {form && <Button type="button" variant="secondary" onClick={() => setForm(null)} disabled={save.isPending}>Descartar</Button>}
+      <Button type="button" onClick={() => save.mutate(current)} loading={save.isPending} disabled={!isAdmin || !form || Boolean(error)}>Salvar horário</Button>
+    </div>
+  </>;
 }
 
 function UsersSettings() {

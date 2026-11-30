@@ -6,6 +6,7 @@ import { api, dateTime, type Envelope } from '../lib/api';
 import { toast } from '../lib/toast';
 import { Button, Empty, Field, Modal, PageLoading, SelectField, Status } from '../components/ui';
 import { ContactAvatar } from '../components/ContactAvatar';
+import { CAMPAIGN_SENDING_WINDOW_QUERY_KEY, useOutsideSendingWindowConfirmation } from '../components/CampaignSendingWindow';
 import { TagMultiSelect, type TagMultiSelectOption } from '../components/TagMultiSelect';
 import { useDebouncedValue } from '../lib/useDebouncedValue';
 import {
@@ -31,6 +32,7 @@ type EmailCampaign = {
   status: string;
   createdAt: string;
   scheduledAt?: string;
+  waitingForSendingWindowUntil?: string | null;
   sentRecipientCount: number;
   stats?: Record<string, any>;
   _count?: { recipients: number };
@@ -78,15 +80,23 @@ export function EmailPage() {
   const templates = useQuery({ queryKey: ['email-templates'], queryFn: () => api<Envelope<Template[]>>('/email/templates') });
   const provider = useQuery({ queryKey: ['email-provider'], queryFn: () => api<Envelope<Provider>>('/email/provider') });
   const campaigns = useQuery({ queryKey: ['campaigns'], queryFn: () => api<Envelope<EmailCampaign[]>>('/campaigns') });
+  const outsideWindow = useOutsideSendingWindowConfirmation();
   const schedule = useMutation({
-    mutationFn: (id: string) => api(`/campaigns/${id}/schedule`, { method: 'POST', body: JSON.stringify({}) }),
+    mutationFn: ({ id, confirmOutsideWindow }: { id: string; confirmOutsideWindow: boolean }) => api(`/campaigns/${id}/schedule`, {
+      method: 'POST',
+      body: JSON.stringify({ confirmOutsideWindow }),
+    }),
     onSuccess: () => {
       toast.success('Campanha de e-mail iniciada.');
       return client.invalidateQueries({ queryKey: ['campaigns'] });
     },
+    onError: () => client.invalidateQueries({ queryKey: CAMPAIGN_SENDING_WINDOW_QUERY_KEY }),
   });
   const status = useMutation({
-    mutationFn: ({ id, action }: { id: string; action: string }) => api(`/campaigns/${id}/${action}`, { method: 'POST' }),
+    mutationFn: ({ id, action, confirmOutsideWindow }: { id: string; action: string; confirmOutsideWindow?: boolean }) => api(`/campaigns/${id}/${action}`, {
+      method: 'POST',
+      body: JSON.stringify({ confirmOutsideWindow: Boolean(confirmOutsideWindow) }),
+    }),
     onSuccess: (_result, variables) => {
       toast.success(variables.action === 'pause' ? 'Campanha pausada.' : 'Campanha retomada.');
       return client.invalidateQueries({ queryKey: ['campaigns'] });
@@ -146,12 +156,12 @@ export function EmailPage() {
   } else if (emailCampaigns.length) {
     viewContent = <div className="campaign-list email-campaign-list">{emailCampaigns.map((campaign) => <article key={campaign.id}>
       <div className="campaign-channel"><Mail size={18} /></div>
-      <div className="campaign-info"><div><strong>{campaign.name}</strong><Status value={campaign.status} /></div><p>{campaign.emailSubject || 'Sem assunto'}</p><small>Criada em {dateTime(campaign.createdAt)}</small></div>
+      <div className="campaign-info"><div><strong>{campaign.name}</strong><Status value={campaign.status} /></div><p>{campaign.emailSubject || 'Sem assunto'}</p><small>{campaign.waitingForSendingWindowUntil ? `Fora do horário de envio · retoma em ${dateTime(campaign.waitingForSendingWindowUntil)}` : `Criada em ${dateTime(campaign.createdAt)}`}</small></div>
       <div className="campaign-numbers"><div><span>Destinatários</span><strong>{campaign.stats?.audience ?? campaign._count?.recipients ?? 0}</strong></div><div><span>Elegíveis</span><strong>{campaign.stats?.eligible ?? 0}</strong></div><div><span>Enviados</span><strong>{campaign.sentRecipientCount || 0}</strong></div></div>
       <div className="campaign-actions">
-        {campaign.status === 'DRAFT' && <button type="button" className="campaign-start-button" title={providerData?.configured ? 'Validar e iniciar' : 'Configure o SMTP para iniciar'} disabled={!providerData?.configured || schedule.isPending} onClick={() => schedule.mutate(campaign.id)}>{schedule.isPending && schedule.variables === campaign.id ? <LoaderCircle size={15} className="spin" /> : <Play size={15} />}<span>Iniciar</span></button>}
+        {campaign.status === 'DRAFT' && <button type="button" className="campaign-start-button" title={providerData?.configured ? 'Validar e iniciar' : 'Configure o SMTP para iniciar'} disabled={!providerData?.configured || schedule.isPending} onClick={() => void outsideWindow.request('Iniciar campanha fora do horário', (confirmOutsideWindow) => schedule.mutate({ id: campaign.id, confirmOutsideWindow }))}>{schedule.isPending && schedule.variables?.id === campaign.id ? <LoaderCircle size={15} className="spin" /> : <Play size={15} />}<span>Iniciar</span></button>}
         {campaign.status === 'RUNNING' && <button type="button" title="Pausar" onClick={() => status.mutate({ id: campaign.id, action: 'pause' })}><Pause size={16} /></button>}
-        {campaign.status === 'PAUSED' && <button type="button" title="Retomar" disabled={!providerData?.configured} onClick={() => status.mutate({ id: campaign.id, action: 'resume' })}><Play size={16} /></button>}
+        {campaign.status === 'PAUSED' && <button type="button" title="Retomar" disabled={!providerData?.configured} onClick={() => void outsideWindow.request('Retomar campanha fora do horário', (confirmOutsideWindow) => status.mutate({ id: campaign.id, action: 'resume', confirmOutsideWindow }))}><Play size={16} /></button>}
         <button type="button" className="campaign-delete-button" title="Excluir campanha" aria-label={`Excluir campanha ${campaign.name}`} onClick={() => setDeleting({ type: 'campaign', id: campaign.id, name: campaign.name, status: campaign.status })}><Trash2 size={16} /></button>
       </div>
     </article>)}</div>;
@@ -171,6 +181,7 @@ export function EmailPage() {
     {viewContent}
 
     {templateModal && <TemplateModal onClose={() => setTemplateModal(false)} onCreated={() => { setTemplateModal(false); client.invalidateQueries({ queryKey: ['email-templates'] }); }} />}
+    {outsideWindow.dialog}
     {deleting && <DeleteEmailItemModal
       target={deleting}
       loading={remove.isPending}

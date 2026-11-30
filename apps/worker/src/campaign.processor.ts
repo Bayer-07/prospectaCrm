@@ -1,6 +1,12 @@
 import type { Job, Queue } from 'bullmq';
 import type { Prisma, PrismaClient } from '@prisma/client';
-import { contactTemplateVariables, renderTemplateVariables } from '@prospecta/contracts';
+import {
+  campaignSendingWindowState,
+  contactTemplateVariables,
+  effectiveCampaignSendingWindow,
+  renderTemplateVariables,
+  storedCampaignSendingWindow,
+} from '@prospecta/contracts';
 import { normalizeWhatsappDocumentMetadata } from '@prospecta/contracts/whatsapp-document';
 import { projectEmailRecipientActivity, projectWhatsappMessageActivity } from '@prospecta/database';
 import { randomInt, randomUUID } from 'node:crypto';
@@ -10,13 +16,6 @@ import { normalizeMailgunMessageId } from './mailgun-client.js';
 import { signedMediaUrl, storedMediaBase64 } from './storage.js';
 
 const randomBetween = (min: number, max: number) => randomInt(min, max + 1);
-const sendingWindowFormatter = new Intl.DateTimeFormat('en-CA', {
-  timeZone: 'America/Sao_Paulo',
-  weekday: 'short',
-  hour: '2-digit',
-  minute: '2-digit',
-  hour12: false,
-});
 
 type CampaignMessage = { id?: string; type: string; content: string; mediaKey?: string | null };
 type MailgunEventData = Record<string, unknown> & {
@@ -126,6 +125,9 @@ export class CampaignProcessor {
             warmupProfile: { select: { sentToday: true, currentDailyCap: true } },
           },
         },
+        organization: {
+          select: { timezone: true, campaignSendingWindowStart: true, campaignSendingWindowEnd: true, campaignSendingDays: true },
+        },
       },
     });
     if (!campaign || !['RUNNING', 'SCHEDULED'].includes(campaign.status)) return;
@@ -150,8 +152,13 @@ export class CampaignProcessor {
       });
       if (!started.count) return;
     }
-    if (!this.withinWindow(campaign.sendingWindowStart, campaign.sendingWindowEnd, campaign.sendingDays as number[])) {
-      await this.queue.add('dispatch-campaign', { campaignId }, { delay: 15 * 60_000, jobId: `campaign-${campaignId}-window-${Math.floor(Date.now() / 900_000)}` });
+    const reopensAt = this.sendingWindowReopensAt(campaign);
+    if (reopensAt) {
+      await this.queue.add('dispatch-campaign', { campaignId }, {
+        delay: Math.max(1_000, reopensAt.getTime() - Date.now() + 1_000),
+        jobId: `campaign-${campaignId}-window-${reopensAt.getTime()}`,
+        removeOnComplete: 1000,
+      });
       return;
     }
     const profile = campaign.instance?.warmupProfile;
@@ -644,13 +651,30 @@ export class CampaignProcessor {
     return 'Falha permanente no Mailgun';
   }
 
-  private withinWindow(start: string, end: string, days: number[]) {
-    const parts = sendingWindowFormatter.formatToParts(new Date());
-    const weekday = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].indexOf(parts.find((p) => p.type === 'weekday')?.value || '');
-    const hour = parts.find((p) => p.type === 'hour')?.value || '00';
-    const minute = parts.find((p) => p.type === 'minute')?.value || '00';
-    const current = `${hour}:${minute}`;
-    return days.includes(weekday) && current >= start && current <= end;
+  /**
+   * Fora da janela (regra da organização ∩ janela da campanha), devolve quando ela reabre.
+   * Um início confirmado fora do horário libera envios até `sendingWindowOverrideUntil`.
+   */
+  private sendingWindowReopensAt(campaign: {
+    sendingWindowStart: string;
+    sendingWindowEnd: string;
+    sendingDays: Prisma.JsonValue;
+    sendingWindowOverrideUntil: Date | null;
+    organization: { timezone: string; campaignSendingWindowStart: string; campaignSendingWindowEnd: string; campaignSendingDays: Prisma.JsonValue } | null;
+  }) {
+    const now = new Date();
+    if (campaign.sendingWindowOverrideUntil && campaign.sendingWindowOverrideUntil > now) return null;
+    const organization = campaign.organization;
+    const campaignWindow = storedCampaignSendingWindow(campaign.sendingWindowStart, campaign.sendingWindowEnd, campaign.sendingDays);
+    const window = organization
+      ? effectiveCampaignSendingWindow(
+        storedCampaignSendingWindow(organization.campaignSendingWindowStart, organization.campaignSendingWindowEnd, organization.campaignSendingDays),
+        campaignWindow,
+      )
+      : campaignWindow;
+    const state = campaignSendingWindowState(window, now, organization?.timezone);
+    if (state.open) return null;
+    return state.nextOpenAt || new Date(now.getTime() + 60 * 60_000);
   }
 }
 

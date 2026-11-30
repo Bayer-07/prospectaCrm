@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CampaignProcessor, campaignContactVariables, campaignMessageSequence } from './campaign.processor.js';
 
 vi.mock('@prospecta/database', () => ({
@@ -626,5 +626,63 @@ describe('campanhas de e-mail', () => {
     expect(recipientUpdate).toHaveBeenCalledWith(expect.objectContaining({
       data: expect.objectContaining({ status: 'DELIVERED' }),
     }));
+  });
+});
+
+describe('janela de envio no despacho', () => {
+  // Segunda-feira 30/11/2026 às 18:30 em São Paulo: passou do término (18:00).
+  const afterHours = new Date('2026-11-30T18:30:00-03:00');
+  const nextOpening = new Date('2026-12-01T08:00:00-03:00');
+  const runningCampaign = {
+    id: 'campaign-1',
+    status: 'RUNNING',
+    channel: 'EMAIL',
+    instance: null,
+    sendingWindowStart: '00:00',
+    sendingWindowEnd: '23:59',
+    sendingDays: [0, 1, 2, 3, 4, 5, 6],
+    sendingWindowOverrideUntil: null as Date | null,
+    organization: {
+      timezone: 'America/Sao_Paulo',
+      campaignSendingWindowStart: '08:00',
+      campaignSendingWindowEnd: '18:00',
+      campaignSendingDays: [1, 2, 3, 4, 5],
+    },
+  };
+
+  afterEach(() => { vi.useRealTimers(); });
+
+  function setup(campaign = runningCampaign) {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(afterHours);
+    const recipientFindFirst = vi.fn().mockResolvedValue(null);
+    const db = {
+      campaign: { findUnique: vi.fn().mockResolvedValue(campaign), update: vi.fn().mockResolvedValue({}) },
+      campaignRecipient: { findFirst: recipientFindFirst, count: vi.fn().mockResolvedValue(1) },
+    };
+    const add = vi.fn().mockResolvedValue({});
+    const processor = new CampaignProcessor(db as never, { add } as never, {} as never);
+    return { processor, add, recipientFindFirst };
+  }
+
+  it('pausa após o horário de término e reagenda para a próxima abertura', async () => {
+    const { processor, add, recipientFindFirst } = setup();
+
+    await processor.process({ name: 'dispatch-campaign', data: { campaignId: 'campaign-1' } } as never);
+
+    expect(recipientFindFirst).not.toHaveBeenCalled();
+    expect(add).toHaveBeenCalledWith('dispatch-campaign', { campaignId: 'campaign-1' }, expect.objectContaining({
+      jobId: `campaign-campaign-1-window-${nextOpening.getTime()}`,
+      delay: nextOpening.getTime() - afterHours.getTime() + 1_000,
+    }));
+  });
+
+  it('continua enviando fora do horário enquanto a confirmação estiver válida', async () => {
+    const { processor, add, recipientFindFirst } = setup({ ...runningCampaign, sendingWindowOverrideUntil: nextOpening });
+
+    await processor.process({ name: 'dispatch-campaign', data: { campaignId: 'campaign-1' } } as never);
+
+    expect(recipientFindFirst).toHaveBeenCalled();
+    expect(add).not.toHaveBeenCalled();
   });
 });

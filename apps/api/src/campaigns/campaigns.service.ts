@@ -1,8 +1,18 @@
-import { BadRequestException, Inject, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, Inject, Injectable, NotFoundException } from '@nestjs/common';
 import { Queue } from 'bullmq';
 import { randomUUID } from 'node:crypto';
 import { Prisma } from '@prisma/client';
-import { campaignCadenceSchema, contactTemplateVariables, normalizePhoneKey, renderTemplateVariables } from '@prospecta/contracts';
+import {
+  campaignCadenceSchema,
+  campaignSendingWindowSchema,
+  campaignSendingWindowState,
+  contactTemplateVariables,
+  effectiveCampaignSendingWindow,
+  normalizePhoneKey,
+  renderTemplateVariables,
+  storedCampaignSendingWindow,
+  type CampaignSendingWindow,
+} from '@prospecta/contracts';
 import type { AuthContext } from '../auth/types.js';
 import { authTeamIds, permissionScope, scopedWhere } from '../auth/data-scope.js';
 import { EvolutionService } from '../integrations/evolution.service.js';
@@ -14,6 +24,14 @@ import { parseCampaignCsv, type CampaignCsvRow } from './campaign-csv.js';
 const RECIPIENT_INSERT_BATCH_SIZE = 1_000;
 const SENT_RECIPIENT_STATUSES = new Set(['SENT', 'DELIVERED', 'READ', 'REPLIED']);
 const INVALID_WHATSAPP_REASON = 'Número não possui WhatsApp';
+export const OUTSIDE_SENDING_WINDOW_CODE = 'CAMPAIGN_OUTSIDE_SENDING_WINDOW';
+
+type CampaignWindowFields = {
+  sendingWindowStart: string;
+  sendingWindowEnd: string;
+  sendingDays: Prisma.JsonValue;
+};
+type OrganizationSendingWindow = { window: CampaignSendingWindow; timeZone: string };
 
 type CampaignStatusCount = {
   campaignId: string;
@@ -185,7 +203,45 @@ export class CampaignsService {
         _count: { _all: true },
       })
       : [];
-    return campaigns.map((campaign) => this.withProgress(campaign, statusCounts));
+    const sendingWindow = campaigns.length ? await this.organizationSendingWindow(auth.organizationId) : null;
+    const now = new Date();
+    return campaigns.map((campaign) => ({
+      ...this.withProgress(campaign, statusCounts),
+      waitingForSendingWindowUntil: sendingWindow ? this.waitingForSendingWindowUntil(campaign, sendingWindow, now) : null,
+    }));
+  }
+
+  async sendingWindowSettings(auth: AuthContext) {
+    const { window, timeZone } = await this.organizationSendingWindow(auth.organizationId);
+    const state = campaignSendingWindowState(window, new Date(), timeZone);
+    return { ...window, timeZone, open: state.open, nextOpenAt: state.nextOpenAt?.toISOString() ?? null };
+  }
+
+  async updateSendingWindowSettings(auth: AuthContext, input: unknown) {
+    if (auth.roleKey !== 'admin') throw new ForbiddenException('O horário de envio das campanhas é restrito a administradores');
+    const parsed = campaignSendingWindowSchema.safeParse(input);
+    if (!parsed.success) throw new BadRequestException(parsed.error.issues[0]?.message || 'Horário de envio inválido');
+    const before = await this.organizationSendingWindow(auth.organizationId);
+    await this.db.organization.update({
+      where: { id: auth.organizationId },
+      data: {
+        campaignSendingWindowStart: parsed.data.start,
+        campaignSendingWindowEnd: parsed.data.end,
+        campaignSendingDays: parsed.data.days,
+      },
+    });
+    await this.db.auditLog.create({
+      data: {
+        organizationId: auth.organizationId,
+        userId: auth.userId,
+        action: 'organization.campaign_sending_window_updated',
+        entityType: 'Organization',
+        entityId: auth.organizationId,
+        before: before.window,
+        after: parsed.data,
+      },
+    });
+    return this.sendingWindowSettings(auth);
   }
 
   async get(auth: AuthContext, id: string) {
@@ -443,7 +499,7 @@ export class CampaignsService {
     return { audience: existingRecipientCount || recipients.length, eligible, skipped, reasons };
   }
 
-  async schedule(auth: AuthContext, id: string, scheduledAt?: string) {
+  async schedule(auth: AuthContext, id: string, scheduledAt?: string, options: { confirmOutsideWindow?: boolean } = {}) {
     const campaign = await this.getForAction(auth, id);
     if (campaign.channel === 'EMAIL') {
       const provider = campaignEmailConfigurationStatus();
@@ -467,9 +523,15 @@ export class CampaignsService {
         : 'Nenhum contato válido com WhatsApp foi encontrado para iniciar a campanha',
     );
     const status = date > new Date(Date.now() + 30_000) ? 'SCHEDULED' : 'RUNNING';
-    await this.db.campaign.update({ where: { id }, data: { status, scheduledAt: date, startedAt: status === 'RUNNING' ? new Date() : undefined } });
+    const sendingWindowOverrideUntil = status === 'RUNNING'
+      ? await this.sendingWindowOverride(auth.organizationId, campaign, options.confirmOutsideWindow === true)
+      : null;
+    await this.db.campaign.update({
+      where: { id },
+      data: { status, scheduledAt: date, startedAt: status === 'RUNNING' ? new Date() : undefined, sendingWindowOverrideUntil },
+    });
     await this.enqueueDispatch(id, date);
-    await this.audit(auth, 'campaign.scheduled', id, { scheduledAt: date, eligible });
+    await this.audit(auth, 'campaign.scheduled', id, { scheduledAt: date, eligible, sendingWindowOverrideUntil });
     return this.get(auth, id);
   }
 
@@ -493,16 +555,19 @@ export class CampaignsService {
     return this.get(auth, id);
   }
 
-  async setStatus(auth: AuthContext, id: string, action: 'pause' | 'resume' | 'cancel') {
+  async setStatus(auth: AuthContext, id: string, action: 'pause' | 'resume' | 'cancel', options: { confirmOutsideWindow?: boolean } = {}) {
     const campaign = await this.getForAction(auth, id);
     const map = { pause: 'PAUSED', resume: 'RUNNING', cancel: 'CANCELLED' } as const;
     if (action === 'resume' && campaign.channel === 'EMAIL' && !campaignEmailConfigurationStatus().configured) {
       throw new BadRequestException('SMTP de campanhas não configurado');
     }
-    const updated = await this.db.campaign.update({ where: { id }, data: { status: map[action] } });
+    const sendingWindowOverrideUntil = action === 'resume'
+      ? await this.sendingWindowOverride(auth.organizationId, campaign, options.confirmOutsideWindow === true)
+      : undefined;
+    const updated = await this.db.campaign.update({ where: { id }, data: { status: map[action], sendingWindowOverrideUntil } });
     if (action === 'resume') await this.queue.add('dispatch-campaign', { campaignId: id }, { jobId: `campaign-${id}-resume-${Date.now()}`, removeOnComplete: 1000 });
     if (action === 'cancel') await this.db.campaignRecipient.updateMany({ where: { campaignId: id, status: { in: ['PENDING', 'QUEUED'] } }, data: { status: 'SKIPPED', exclusionReason: 'Campanha cancelada' } });
-    await this.audit(auth, `campaign.${action}`, id, { previousStatus: campaign.status });
+    await this.audit(auth, `campaign.${action}`, id, { previousStatus: campaign.status, ...(sendingWindowOverrideUntil ? { sendingWindowOverrideUntil } : {}) });
     return updated;
   }
 
@@ -875,6 +940,9 @@ export class CampaignsService {
         segmentId: true,
         stats: true,
         scheduledAt: true,
+        sendingWindowStart: true,
+        sendingWindowEnd: true,
+        sendingDays: true,
         instance: { select: { instanceKey: true, status: true } },
       },
     });
@@ -907,6 +975,59 @@ export class CampaignsService {
     if (!scheduledAt) return;
     const job = await this.queue.getJob(`campaign-${campaignId}-${scheduledAt.getTime()}`);
     if (job) await job.remove();
+  }
+
+  private async organizationSendingWindow(organizationId: string): Promise<OrganizationSendingWindow> {
+    const organization = await this.db.organization.findUniqueOrThrow({
+      where: { id: organizationId },
+      select: { timezone: true, campaignSendingWindowStart: true, campaignSendingWindowEnd: true, campaignSendingDays: true },
+    });
+    return {
+      timeZone: organization.timezone,
+      window: storedCampaignSendingWindow(
+        organization.campaignSendingWindowStart,
+        organization.campaignSendingWindowEnd,
+        organization.campaignSendingDays,
+      ),
+    };
+  }
+
+  private campaignSendingWindow(organization: OrganizationSendingWindow, campaign: CampaignWindowFields) {
+    return effectiveCampaignSendingWindow(
+      organization.window,
+      storedCampaignSendingWindow(campaign.sendingWindowStart, campaign.sendingWindowEnd, campaign.sendingDays),
+    );
+  }
+
+  /**
+   * Iniciar ou retomar fora da janela exige confirmação explícita. Confirmado, os envios
+   * ignoram a janela até a próxima abertura e, daí em diante, seguem a regra normal.
+   */
+  private async sendingWindowOverride(organizationId: string, campaign: CampaignWindowFields, confirmed: boolean) {
+    const organization = await this.organizationSendingWindow(organizationId);
+    const state = campaignSendingWindowState(this.campaignSendingWindow(organization, campaign), new Date(), organization.timeZone);
+    if (state.open) return null;
+    if (!confirmed) {
+      throw new ConflictException({
+        statusCode: 409,
+        error: 'Conflict',
+        code: OUTSIDE_SENDING_WINDOW_CODE,
+        message: 'A campanha está fora do horário de envio configurado. Confirme para enviar mesmo assim.',
+        nextOpenAt: state.nextOpenAt?.toISOString() ?? null,
+      });
+    }
+    return state.nextOpenAt;
+  }
+
+  private waitingForSendingWindowUntil(
+    campaign: CampaignWindowFields & { status: string; sendingWindowOverrideUntil: Date | null },
+    organization: OrganizationSendingWindow,
+    now: Date,
+  ) {
+    if (campaign.status !== 'RUNNING') return null;
+    if (campaign.sendingWindowOverrideUntil && campaign.sendingWindowOverrideUntil > now) return null;
+    const state = campaignSendingWindowState(this.campaignSendingWindow(organization, campaign), now, organization.timeZone);
+    return state.nextOpenAt?.toISOString() ?? null;
   }
 
   private audit(auth: AuthContext, action: string, entityId: string, after: object) {

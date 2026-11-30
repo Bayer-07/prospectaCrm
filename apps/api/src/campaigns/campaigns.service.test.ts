@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { AuthContext } from '../auth/types.js';
 import { CampaignsService, campaignProgressFromStatusCounts, campaignSendingSchedule, campaignSkipRemainingMessagesOnReply, invalidWhatsappRecipientsCsv, renderCampaignContent } from './campaigns.service.js';
 
@@ -393,7 +393,7 @@ describe('pré-validação de campanhas', () => {
 
     expect(campaignUpdate).toHaveBeenCalledWith({
       where: { id: 'campaign-1' },
-      data: { status: 'SCHEDULED', scheduledAt, startedAt: undefined },
+      data: { status: 'SCHEDULED', scheduledAt, startedAt: undefined, sendingWindowOverrideUntil: null },
     });
     expect(queueAdd).toHaveBeenCalledWith(
       'dispatch-campaign',
@@ -558,5 +558,140 @@ describe('pré-validação de campanhas', () => {
         'Campanhas bloqueadas para este contato': 1,
       },
     });
+  });
+});
+
+describe('horário de envio das campanhas', () => {
+  // Segunda-feira 30/11/2026 às 20h em São Paulo: fora da janela comercial.
+  const mondayEvening = new Date('2026-11-30T20:00:00-03:00');
+  const nextOpening = new Date('2026-12-01T08:00:00-03:00');
+  const businessHours = {
+    timezone: 'America/Sao_Paulo',
+    campaignSendingWindowStart: '08:00',
+    campaignSendingWindowEnd: '18:00',
+    campaignSendingDays: [1, 2, 3, 4, 5],
+  };
+  const draftCampaign = {
+    id: 'campaign-1',
+    channel: 'WHATSAPP',
+    status: 'DRAFT',
+    segmentId: null,
+    stats: {},
+    scheduledAt: null,
+    sendingWindowStart: '00:00',
+    sendingWindowEnd: '23:59',
+    sendingDays: [0, 1, 2, 3, 4, 5, 6],
+    instance: { instanceKey: 'comercial', status: 'CONNECTED' },
+  };
+
+  afterEach(() => { vi.useRealTimers(); });
+
+  function setup(campaign: Record<string, unknown> = draftCampaign) {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(mondayEvening);
+    const campaignUpdate = vi.fn().mockResolvedValue({ id: 'campaign-1' });
+    const queueAdd = vi.fn().mockResolvedValue({});
+    const organizationUpdate = vi.fn().mockResolvedValue({});
+    const auditCreate = vi.fn().mockResolvedValue({});
+    const db = {
+      campaign: { findFirst: vi.fn().mockResolvedValue(campaign), update: campaignUpdate },
+      organization: { findUniqueOrThrow: vi.fn().mockResolvedValue(businessHours), update: organizationUpdate },
+      auditLog: { create: auditCreate },
+    };
+    const service = new CampaignsService(db as never, { add: queueAdd } as never, {} as never);
+    vi.spyOn(service, 'preflight').mockResolvedValue({ audience: 1, eligible: 1, skipped: 0, reasons: {} });
+    vi.spyOn(service, 'get').mockResolvedValue({ id: 'campaign-1' } as never);
+    return { service, campaignUpdate, queueAdd, organizationUpdate, auditCreate };
+  }
+
+  it('pede confirmação para iniciar agora fora do horário', async () => {
+    const { service, campaignUpdate, queueAdd } = setup();
+
+    await expect(service.schedule(auth, 'campaign-1')).rejects.toMatchObject({
+      status: 409,
+      response: expect.objectContaining({ code: 'CAMPAIGN_OUTSIDE_SENDING_WINDOW', nextOpenAt: nextOpening.toISOString() }),
+    });
+    expect(campaignUpdate).not.toHaveBeenCalled();
+    expect(queueAdd).not.toHaveBeenCalled();
+  });
+
+  it('com confirmação, inicia agora e ignora a janela até a próxima abertura', async () => {
+    const { service, campaignUpdate } = setup();
+
+    await service.schedule(auth, 'campaign-1', undefined, { confirmOutsideWindow: true });
+
+    expect(campaignUpdate).toHaveBeenCalledWith({
+      where: { id: 'campaign-1' },
+      data: expect.objectContaining({ status: 'RUNNING', sendingWindowOverrideUntil: nextOpening }),
+    });
+  });
+
+  it('agenda para um horário futuro sem pedir confirmação', async () => {
+    const { service, campaignUpdate } = setup();
+    const scheduledAt = new Date(mondayEvening.getTime() + 30 * 60_000);
+
+    await service.schedule(auth, 'campaign-1', scheduledAt.toISOString());
+
+    expect(campaignUpdate).toHaveBeenCalledWith({
+      where: { id: 'campaign-1' },
+      data: expect.objectContaining({ status: 'SCHEDULED', sendingWindowOverrideUntil: null }),
+    });
+  });
+
+  it('pede confirmação para retomar fora do horário e libera até a abertura quando confirmado', async () => {
+    const { service, campaignUpdate, queueAdd } = setup({ ...draftCampaign, status: 'PAUSED' });
+
+    await expect(service.setStatus(auth, 'campaign-1', 'resume')).rejects.toMatchObject({ status: 409 });
+    expect(campaignUpdate).not.toHaveBeenCalled();
+
+    await service.setStatus(auth, 'campaign-1', 'resume', { confirmOutsideWindow: true });
+    expect(campaignUpdate).toHaveBeenCalledWith({
+      where: { id: 'campaign-1' },
+      data: { status: 'RUNNING', sendingWindowOverrideUntil: nextOpening },
+    });
+    expect(queueAdd).toHaveBeenCalledWith('dispatch-campaign', { campaignId: 'campaign-1' }, expect.any(Object));
+  });
+
+  it('pausa sem consultar o horário de envio', async () => {
+    const { service, campaignUpdate } = setup({ ...draftCampaign, status: 'RUNNING' });
+
+    await service.setStatus(auth, 'campaign-1', 'pause');
+
+    expect(campaignUpdate).toHaveBeenCalledWith({ where: { id: 'campaign-1' }, data: { status: 'PAUSED', sendingWindowOverrideUntil: undefined } });
+  });
+
+  it('informa o horário configurado e se a janela está aberta', async () => {
+    const { service } = setup();
+
+    await expect(service.sendingWindowSettings(auth)).resolves.toEqual({
+      start: '08:00',
+      end: '18:00',
+      days: [1, 2, 3, 4, 5],
+      timeZone: 'America/Sao_Paulo',
+      open: false,
+      nextOpenAt: nextOpening.toISOString(),
+    });
+  });
+
+  it('salva o horário de envio somente para administradores e com valores válidos', async () => {
+    const { service, organizationUpdate, auditCreate } = setup();
+
+    await expect(service.updateSendingWindowSettings({ ...auth, roleKey: 'sdr' }, { start: '08:00', end: '18:00', days: [1] }))
+      .rejects.toThrow(/restrito a administradores/);
+    await expect(service.updateSendingWindowSettings(auth, { start: '18:00', end: '08:00', days: [1] }))
+      .rejects.toThrow(/término deve ser posterior/);
+    await expect(service.updateSendingWindowSettings(auth, { start: '08:00', end: '18:00', days: [] }))
+      .rejects.toThrow(/ao menos um dia/);
+    expect(organizationUpdate).not.toHaveBeenCalled();
+
+    await service.updateSendingWindowSettings(auth, { start: '09:00', end: '17:30', days: [5, 1, 3] });
+
+    expect(organizationUpdate).toHaveBeenCalledWith({
+      where: { id: 'organization-1' },
+      data: { campaignSendingWindowStart: '09:00', campaignSendingWindowEnd: '17:30', campaignSendingDays: [1, 3, 5] },
+    });
+    expect(auditCreate).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ action: 'organization.campaign_sending_window_updated' }),
+    }));
   });
 });

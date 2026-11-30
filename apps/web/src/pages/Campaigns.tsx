@@ -7,6 +7,14 @@ import { toast } from '../lib/toast';
 import { Button, Empty, Field, Modal, PageLoading, Status } from '../components/ui';
 import { ConnectionPicker } from '../components/ConnectionPicker';
 import { ContactAvatar } from '../components/ContactAvatar';
+import {
+  CAMPAIGN_SENDING_WINDOW_QUERY_KEY,
+  describeSendingWindow,
+  OutsideSendingWindowNotice,
+  sendingWindowOpensAfter,
+  useCampaignSendingWindow,
+  useOutsideSendingWindowConfirmation,
+} from '../components/CampaignSendingWindow';
 import { TagMultiSelect, type TagMultiSelectOption } from '../components/TagMultiSelect';
 import { useDebouncedValue } from '../lib/useDebouncedValue';
 import {
@@ -49,6 +57,7 @@ type Campaign = {
   skipRemainingMessagesOnReply: boolean;
   scheduledAt?: string;
   createdAt: string;
+  waitingForSendingWindowUntil?: string | null;
   stats: Record<string, any>;
   progress?: CampaignProgress;
   instance?: { id: string; name: string; status: string };
@@ -283,6 +292,12 @@ type CampaignListItemProps = Readonly<{
   onDelete(campaign: Campaign): void;
 }>;
 
+function campaignTimingLabel(campaign: Campaign) {
+  if (campaign.status === 'SCHEDULED') return `Inicia em ${dateTime(campaign.scheduledAt)}`;
+  if (campaign.waitingForSendingWindowUntil) return `Fora do horário de envio · retoma em ${dateTime(campaign.waitingForSendingWindowUntil)}`;
+  return `Criada em ${dateTime(campaign.createdAt)}`;
+}
+
 function CampaignListItem({
   campaign,
   schedulePending,
@@ -318,7 +333,7 @@ function CampaignListItem({
       style={{ position: 'absolute', inset: 0, zIndex: 1, border: 0, background: 'transparent', cursor: 'pointer' }}
     />
     <div className="campaign-channel"><MessageSquareText size={18} /></div>
-    <div className="campaign-info"><div><strong>{campaign.name}</strong><Status value={campaign.status} /></div><p>{preview}</p><small>{campaign.instance?.name || 'Sem número de envio'} · {campaign.status === 'SCHEDULED' ? `Inicia em ${dateTime(campaign.scheduledAt)}` : `Criada em ${dateTime(campaign.createdAt)}`}</small></div>
+    <div className="campaign-info"><div><strong>{campaign.name}</strong><Status value={campaign.status} /></div><p>{preview}</p><small>{campaign.instance?.name || 'Sem número de envio'} · {campaignTimingLabel(campaign)}</small></div>
     <div className="campaign-numbers"><div><span>Enviados</span><strong>{progress.sent}</strong></div><div><span>Responderam</span><strong>{progress.replied}</strong></div><div><span>Faltam</span><strong>{progress.remaining}</strong></div></div>
     <div className="campaign-actions" style={{ position: 'relative', zIndex: 2 }}>
       {campaign.status === 'DRAFT' && <button type="button" className="campaign-start-button" title="Validar contatos e iniciar" disabled={schedulePending} onClick={() => onSchedule(campaign.id)}>{schedulingThisCampaign ? <LoaderCircle size={15} className="spin" /> : <Play size={15} />}<span>Iniciar</span></button>}
@@ -359,16 +374,18 @@ export function CampaignsPage() {
     refetchInterval: 5_000,
   });
   const instances = useQuery({ queryKey: ['instances'], queryFn: () => api<Envelope<Instance[]>>('/whatsapp/instances') });
+  const outsideWindow = useOutsideSendingWindowConfirmation();
   const schedule = useMutation({
-    mutationFn: ({ id, scheduledAt }: { id: string; scheduledAt?: string }) => api(`/campaigns/${id}/schedule`, {
+    mutationFn: ({ id, scheduledAt, confirmOutsideWindow }: { id: string; scheduledAt?: string; confirmOutsideWindow?: boolean }) => api(`/campaigns/${id}/schedule`, {
       method: 'POST',
-      body: JSON.stringify(scheduledAt ? { scheduledAt } : {}),
+      body: JSON.stringify(scheduledAt ? { scheduledAt } : { confirmOutsideWindow: Boolean(confirmOutsideWindow) }),
     }),
     onSuccess: (_result, variables) => {
       setSchedulingCampaign(null);
       toast.success(variables.scheduledAt ? 'Campanha agendada.' : 'Campanha iniciada.');
       return client.invalidateQueries({ queryKey: ['campaigns'] });
     },
+    onError: () => client.invalidateQueries({ queryKey: CAMPAIGN_SENDING_WINDOW_QUERY_KEY }),
   });
   const reschedule = useMutation({
     mutationFn: ({ id, scheduledAt }: { id: string; scheduledAt: string }) => api(`/campaigns/${id}/reschedule`, {
@@ -389,7 +406,10 @@ export function CampaignsPage() {
     },
   });
   const status = useMutation({
-    mutationFn: ({ id, action }: { id: string; action: string }) => api(`/campaigns/${id}/${action}`, { method: 'POST' }),
+    mutationFn: ({ id, action, confirmOutsideWindow }: { id: string; action: string; confirmOutsideWindow?: boolean }) => api(`/campaigns/${id}/${action}`, {
+      method: 'POST',
+      body: JSON.stringify({ confirmOutsideWindow: Boolean(confirmOutsideWindow) }),
+    }),
     onSuccess: (_result, variables) => {
       toast.success(variables.action === 'pause' ? 'Campanha pausada.' : 'Campanha retomada.');
       return client.invalidateQueries({ queryKey: ['campaigns'] });
@@ -441,7 +461,10 @@ export function CampaignsPage() {
       onSchedule={(campaignId) => setSchedulingCampaign(allCampaigns.find((campaign) => campaign.id === campaignId) || null)}
       onEditSchedule={setEditingSchedule}
       onCancelSchedule={(campaignId) => cancelSchedule.mutate(campaignId)}
-      onChangeStatus={(campaignId, action) => status.mutate({ id: campaignId, action })}
+      onChangeStatus={(campaignId, action) => {
+        if (action !== 'resume') return status.mutate({ id: campaignId, action });
+        void outsideWindow.request('Retomar campanha fora do horário', (confirmOutsideWindow) => status.mutate({ id: campaignId, action, confirmOutsideWindow }));
+      }}
       onDownloadInvalid={(selectedCampaign) => invalidWhatsappDownload.mutate(selectedCampaign)}
       onDelete={setDeleting}
     />)}</div> : <Empty icon={<MessageSquareText />} title={allCampaigns.length ? 'Nenhuma campanha neste filtro' : 'Nenhuma campanha criada'} description="Crie uma campanha com audiência consentida, mensagens em bolhas e cadência controlada." action={<Button type="button" onClick={() => setModal(true)} disabled={!connectedInstances.length}>Criar campanha</Button>} />}
@@ -450,7 +473,7 @@ export function CampaignsPage() {
       campaign={schedulingCampaign}
       loading={schedule.isPending}
       onClose={() => !schedule.isPending && setSchedulingCampaign(null)}
-      onConfirm={(scheduledAt) => schedule.mutate({ id: schedulingCampaign.id, scheduledAt })}
+      onConfirm={(scheduledAt, confirmOutsideWindow) => schedule.mutate({ id: schedulingCampaign.id, scheduledAt, confirmOutsideWindow })}
     />}
     {editingSchedule && <ScheduleCampaignModal
       campaign={editingSchedule}
@@ -461,6 +484,7 @@ export function CampaignsPage() {
       onClose={() => !reschedule.isPending && setEditingSchedule(null)}
       onConfirm={(scheduledAt) => scheduledAt && reschedule.mutate({ id: editingSchedule.id, scheduledAt })}
     />}
+    {outsideWindow.dialog}
     {detailsId && <CampaignDetails campaignId={detailsId} onClose={() => setDetailsId(null)} />}
     {deleting && <DeleteCampaignModal
       campaign={deleting}
@@ -504,8 +528,9 @@ function ScheduleCampaignModal({ campaign, title, onlyScheduled = false, initial
   initialScheduledAt?: string;
   loading: boolean;
   onClose(): void;
-  onConfirm(scheduledAt?: string): void;
+  onConfirm(scheduledAt?: string, confirmOutsideWindow?: boolean): void;
 }>) {
+  const sendingWindow = useCampaignSendingWindow().data;
   const [mode, setMode] = useState<'now' | 'scheduled'>(onlyScheduled ? 'scheduled' : 'now');
   const [scheduledAt, setScheduledAt] = useState(() => {
     const initial = initialScheduledAt ? new Date(initialScheduledAt) : new Date(Date.now() + 30 * 60_000);
@@ -515,11 +540,16 @@ function ScheduleCampaignModal({ campaign, title, onlyScheduled = false, initial
   const scheduledTimestamp = new Date(scheduledAt).getTime();
   const scheduleIsValid = Number.isFinite(scheduledTimestamp) && scheduledTimestamp > Date.now();
   const canConfirm = mode === 'now' || scheduleIsValid;
+  const startsOutsideWindow = mode === 'now' && sendingWindow?.open === false;
+  const scheduledOpensAt = mode === 'scheduled' && sendingWindow && scheduleIsValid
+    ? sendingWindowOpensAfter(sendingWindow, new Date(scheduledTimestamp))
+    : null;
 
   const submit = (event: FormEvent) => {
     event.preventDefault();
     if (!canConfirm) return;
-    onConfirm(mode === 'scheduled' ? new Date(scheduledAt).toISOString() : undefined);
+    if (mode === 'scheduled') onConfirm(new Date(scheduledAt).toISOString());
+    else onConfirm(undefined, startsOutsideWindow);
   };
 
   return <Modal title={title ? `${title} “${campaign.name}”` : `Iniciar campanha “${campaign.name}”`} onClose={onClose}>
@@ -545,10 +575,12 @@ function ScheduleCampaignModal({ campaign, title, onlyScheduled = false, initial
         hint="Horário local do seu navegador."
         required
       />}
-      <div className="campaign-schedule-note"><CalendarClock size={17} /><span>A campanha ficará como <strong>Agendada</strong> até o horário definido. Você poderá editar o horário ou cancelar o agendamento antes do início.</span></div>
+      {startsOutsideWindow && sendingWindow && <OutsideSendingWindowNotice window={sendingWindow} />}
+      {mode === 'scheduled' && <div className="campaign-schedule-note"><CalendarClock size={17} /><span>A campanha ficará como <strong>Agendada</strong> até o horário definido. Você poderá editar o horário ou cancelar o agendamento antes do início.</span></div>}
+      {scheduledOpensAt && sendingWindow && <div className="campaign-schedule-note"><Clock3 size={17} /><span>O horário escolhido está fora da janela de envio ({describeSendingWindow(sendingWindow)}). Os envios começarão em <strong>{dateTime(scheduledOpensAt.toISOString())}</strong>.</span></div>}
       <div className="modal-actions">
         <Button type="button" variant="secondary" onClick={onClose} disabled={loading}>Cancelar</Button>
-        <Button type="submit" loading={loading} disabled={!canConfirm}>{mode === 'scheduled' ? <><CalendarClock size={16} />Agendar campanha</> : <><Play size={16} />Iniciar campanha</>}</Button>
+        <Button type="submit" loading={loading} disabled={!canConfirm}>{mode === 'scheduled' ? <><CalendarClock size={16} />Agendar campanha</> : <><Play size={16} />{startsOutsideWindow ? 'Iniciar fora do horário' : 'Iniciar campanha'}</>}</Button>
       </div>
     </form>
   </Modal>;
