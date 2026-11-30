@@ -1,4 +1,4 @@
-import { BadRequestException, Body, Controller, Delete, Get, Param, Post, Query, Req, StreamableFile } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Delete, Get, Param, Patch, Post, Query, Req, StreamableFile } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
 import type { Request } from 'express';
 import { CurrentUser } from '../auth/current-user.decorator.js';
@@ -118,7 +118,9 @@ export class CampaignsController {
 
   @RequirePermission('campaigns', 'launch')
   @Post(':id/schedule')
-  async schedule(@CurrentUser() auth: AuthContext, @Param('id') id: string, @Body() body: { scheduledAt?: string }) { return { data: await this.campaigns.schedule(auth, id, body.scheduledAt) }; }
+  async schedule(@CurrentUser() auth: AuthContext, @Param('id') id: string, @Body() body: { scheduledAt?: string; confirmOutsideWindow?: boolean }) {
+    return { data: await this.campaigns.schedule(auth, id, body.scheduledAt, { confirmOutsideWindow: body.confirmOutsideWindow === true }) };
+  }
 
   @RequirePermission('campaigns', 'launch')
   @Post(':id/reschedule')
@@ -135,5 +137,27 @@ export class CampaignsController {
 
   @RequirePermission('campaigns', 'launch')
   @Post(':id/:action')
-  async status(@CurrentUser() auth: AuthContext, @Param('id') id: string, @Param('action') action: 'pause' | 'resume' | 'cancel') { return { data: await this.campaigns.setStatus(auth, id, action) }; }
+  async status(
+    @CurrentUser() auth: AuthContext,
+    @Param('id') id: string,
+    @Param('action') action: 'pause' | 'resume' | 'cancel',
+    @Body() body: { confirmOutsideWindow?: boolean } | undefined,
+  ) {
+    return { data: await this.campaigns.setStatus(auth, id, action, { confirmOutsideWindow: body?.confirmOutsideWindow === true }) };
+  }
+}
+
+@ApiTags('Campanhas')
+@Controller('settings/campaigns')
+export class CampaignSettingsController {
+  constructor(private readonly campaigns: CampaignsService) {}
+
+  @RequirePermission('campaigns', 'read')
+  @Get('sending-window')
+  async sendingWindow(@CurrentUser() auth: AuthContext) { return { data: await this.campaigns.sendingWindowSettings(auth) }; }
+
+  @Patch('sending-window')
+  async updateSendingWindow(@CurrentUser() auth: AuthContext, @Body() body: unknown) {
+    return { data: await this.campaigns.updateSendingWindowSettings(auth, body) };
+  }
 }

@@ -226,6 +226,9 @@ model Organization {
   timezone               String                     @default("America/Sao_Paulo")
   currency               String                     @default("BRL")
   messageRetentionMonths Int                        @default(24)
+  campaignSendingWindowStart String                 @default("00:00")
+  campaignSendingWindowEnd   String                 @default("23:59")
+  campaignSendingDays        Json                   @default("[0,1,2,3,4,5,6]")
   createdAt              DateTime                   @default(now())
   updatedAt              DateTime                   @updatedAt
   teams                  Team[]
@@ -1074,6 +1077,7 @@ model Campaign {
   sendingWindowStart     String              @default("00:00")
   sendingWindowEnd       String              @default("23:59")
   sendingDays            Json                @default("[0,1,2,3,4,5,6]")
+  sendingWindowOverrideUntil DateTime?
   skipRemainingMessagesOnReply Boolean       @default(true)
   chatbotId              String?             @db.Uuid
   sentRecipientCount     Int                 @default(0)

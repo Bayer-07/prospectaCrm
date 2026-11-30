@@ -432,3 +432,14 @@ td { font-size: var(--font-body); }
   .contact-import-options, .contact-import-mapping-grid, .contact-import-preview { grid-template-columns: 1fr; }
   .contact-import-preview > details { grid-column: 1; }
 }
+
+/* Horário de envio das campanhas */
+.campaign-window-days { margin: 14px 0 0; padding: 0; border: 0; min-width: 0; }
+.campaign-window-days legend { margin-bottom: 6px; padding: 0; color: var(--muted); font-size: var(--font-secondary); font-weight: 650; }
+.campaign-window-days .segmented button.active { color: var(--accent-text); }
+.campaign-window-summary, .campaign-window-error { margin: 10px 0 0; font-size: var(--font-secondary); }
+.campaign-window-summary { color: var(--muted); }
+.campaign-window-error { color: var(--red); }
+.campaign-window-readonly { margin-right: auto; align-self: center; color: var(--muted); font-size: var(--font-secondary); }
+.campaign-window-alert { margin-bottom: 0; align-items: flex-start; }
+.settings-content > .campaign-schedule-note { margin-bottom: 16px; }
