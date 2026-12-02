@@ -54,6 +54,9 @@ export type {
   UserInviteEmailJob,
 } from './email-templates.js';
 
+/** Tamanho máximo das instruções gerais da IA definidas pela organização. */
+export const AI_GLOBAL_INSTRUCTIONS_MAX_LENGTH = 30_000;
+
 export const dataScopes = ['all', 'team', 'own'] as const;
 export type DataScope = (typeof dataScopes)[number];
 
