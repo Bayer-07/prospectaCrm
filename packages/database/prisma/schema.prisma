@@ -1021,6 +1021,8 @@ model QuickReply {
   title          String
   shortcut       String
   text           String?
+  aiEnabled      Boolean      @default(false)
+  aiUsage        String?
   createdAt      DateTime     @default(now())
   updatedAt      DateTime     @updatedAt
   organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
@@ -1029,6 +1031,7 @@ model QuickReply {
 
   @@unique([organizationId, shortcut])
   @@index([organizationId, title, id], map: "QuickReply_org_title_idx")
+  @@index([organizationId, aiEnabled])
 }
 
 model ConsentEvent {

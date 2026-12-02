@@ -3102,7 +3102,7 @@ function MessageBubbleContent(props: MessageBubbleContentProps) {
     {deleted && <div className="message-deleted-notice" role="note" title="Esta mensagem foi apagada"><Trash2 size={13} /><strong>Mensagem apagada</strong></div>}
     {replyTo && <button type="button" className="message-reply-quote" onClick={() => props.onJumpToReply(replyTo.id)} aria-label={`Ir para a mensagem: ${messagePreview(replyTo)}`}><strong>{replyTo.direction === 'OUTBOUND' ? 'Você' : contactName}</strong><span>{messagePreview(replyTo)}</span></button>}
     {!replyTo && replyFallback && <div className="message-reply-quote message-reply-static" role="note"><strong>Mensagem respondida</strong><span>{replyFallback}</span></div>}
-    {message.media?.[0] ? <MediaAttachment media={message.media[0]} sticker={sticker} onReady={props.onMediaReady} audioPlaybackRate={props.audioPlaybackRate} onCycleAudioPlaybackRate={props.onCycleAudioPlaybackRate} /> : originalType === 'document' && <span className="message-file"><FileText size={18} />Documento</span>}
+    {messageAttachment(message) ? <MediaAttachment media={messageAttachment(message)!} sticker={sticker} onReady={props.onMediaReady} audioPlaybackRate={props.audioPlaybackRate} onCycleAudioPlaybackRate={props.onCycleAudioPlaybackRate} /> : originalType === 'document' && <span className="message-file"><FileText size={18} />Documento</span>}
     {isAudioMessage(message) && <AudioTranscription message={message} />}
     {sharedContacts.map((contact) => <SharedContactCard key={contact.phone} contact={contact} onStart={() => props.onStartSharedContact(contact)} />)}
     {location && <LocationCard location={location} />}
@@ -3318,6 +3318,19 @@ function messageReplyTarget(message: Message, messages: Map<string, Message>, me
   return providerMessageId ? messagesByProviderId.get(providerMessageId) : undefined;
 }
 
+/**
+ * Materiais enviados pela IA reaproveitam o arquivo da resposta rápida, sem vínculo em `media`:
+ * os dados do anexo ficam em `payload.aiMaterial`.
+ */
+function messageAttachment(message: Message): NonNullable<Message['media']>[number] | undefined {
+  if (message.media?.[0]) return message.media[0];
+  const material = message.payload?.aiMaterial;
+  if (!material || typeof material !== 'object') return undefined;
+  const { mediaAssetId, filename, contentType, sizeBytes } = material as Record<string, unknown>;
+  if (typeof mediaAssetId !== 'string' || typeof filename !== 'string' || typeof contentType !== 'string') return undefined;
+  return { id: mediaAssetId, filename, contentType, sizeBytes: typeof sizeBytes === 'number' ? sizeBytes : 0 };
+}
+
 function messagePreview(message: Message) {
   const location = extractWhatsappLocation(message.payload);
   if (location) return location.name || location.address || 'Localização compartilhada';
@@ -3331,7 +3344,7 @@ function messagePreview(message: Message) {
   if (interactive?.selection) return interactive.selection.text;
   if (interactive?.body) return interactive.body;
   if (interactive?.buttons.length) return `${interactive.buttons.length} opções interativas`;
-  const filename = message.media?.[0]?.filename;
+  const filename = messageAttachment(message)?.filename;
   if (filename) return filename;
   const labels: Record<string, string> = { sticker: '🏷️ Figurinha', image: '🖼️ Imagem', audio: '🎧 Áudio', video: '🎥 Vídeo', document: '📄 Documento', deleted: 'Mensagem apagada' };
   return labels[message.type] || `Mensagem ${message.type}`;
@@ -3340,7 +3353,7 @@ function messagePreview(message: Message) {
 function messageCopyText(message: Message) {
   const location = extractWhatsappLocation(message.payload);
   if (location) return location.mapsUrl;
-  return message.text?.trim() || message.media?.[0]?.filename || messagePreview(message);
+  return message.text?.trim() || messageAttachment(message)?.filename || messagePreview(message);
 }
 
 async function copyImageMessageToClipboard(media: NonNullable<Message['media']>[number], text: string) {

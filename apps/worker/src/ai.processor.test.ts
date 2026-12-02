@@ -5,6 +5,8 @@ import {
   generateInPortuguese,
   isProbablyEnglishText,
   isSilentChatbotReply,
+  aiMaterialsInstructions,
+  materialMessageType,
   splitTranscript,
   validateChatbotDecision,
   validateFollowUpSuggestion,
@@ -125,6 +127,7 @@ describe('processamento estruturado da IA', () => {
       conversation: { findUnique: vi.fn().mockResolvedValue({ assigneeId: 'user-1', contact: { id: 'contact-1', name: 'Maria', companies: [] }, chatbotSession: null }) },
       organizationAiSettings: { findUnique: vi.fn().mockResolvedValue({ enabled: true, globalInstructions: '' }) },
       aiKnowledgeDocument: { findFirst: vi.fn().mockResolvedValue(null) },
+      quickReply: { findMany: vi.fn().mockResolvedValue([]) },
       message: { findMany },
     };
     const ai = { generate: vi.fn().mockResolvedValue({
@@ -156,7 +159,7 @@ describe('processamento estruturado da IA', () => {
     expect(validateChatbotDecision({
       reply: 'Vou entender melhor.', action: 'continue', confidence: 0.82,
       proposal: { name: ' Maria ', email: null, companyName: ' BZS ', unknown: 'ignorar' },
-    })).toEqual({ reply: 'Vou entender melhor.', action: 'continue', confidence: 0.82, proposal: { name: 'Maria', companyName: 'BZS' } });
+    })).toEqual({ reply: 'Vou entender melhor.', action: 'continue', confidence: 0.82, proposal: { name: 'Maria', companyName: 'BZS' }, materials: [] });
   });
 
   it('aguarda e agenda a transcrição antes de resumir um áudio', async () => {
@@ -175,6 +178,7 @@ describe('processamento estruturado da IA', () => {
       conversation: { findUnique: vi.fn().mockResolvedValue({ assigneeId: 'user-1', contact: { id: 'contact-1', name: 'Maria', companies: [] }, chatbotSession: null }) },
       organizationAiSettings: { findUnique: vi.fn().mockResolvedValue({ enabled: true }) },
       aiKnowledgeDocument: { findFirst: vi.fn().mockResolvedValue(null) },
+      quickReply: { findMany: vi.fn().mockResolvedValue([]) },
       message: { findMany: vi.fn().mockResolvedValue([{ id: 'message-1', direction: 'INBOUND', type: 'audio', text: null, transcriptionText: null, createdAt: new Date(), media: [] }]) },
     };
     const aiQueue = { add: vi.fn().mockResolvedValue({}) };
@@ -228,6 +232,7 @@ describe('processamento estruturado da IA', () => {
       },
       organizationAiSettings: { findUnique: vi.fn().mockResolvedValue({ enabled: true, globalInstructions: '', model: 'gpt-5.6-luna' }) },
       aiKnowledgeDocument: { findFirst: vi.fn().mockResolvedValue(null) },
+      quickReply: { findMany: vi.fn().mockResolvedValue([]) },
       message: {
         findFirst: vi.fn().mockResolvedValue({ id: 'audio-1' }),
         findMany: vi.fn().mockResolvedValue([audio]),
@@ -310,6 +315,7 @@ describe('processamento estruturado da IA', () => {
       conversation: { findUnique: vi.fn().mockImplementation((query) => query.include || query.select?.contact ? conversation : { assigneeId: null }) },
       organizationAiSettings: { findUnique: vi.fn().mockResolvedValue({ enabled: true, globalInstructions: 'Atenda {{nome}} ({{telefone}}) e cumprimente com {{saudacao}}. Hoje é {{dia_semana}}.', model: 'gpt-5.6-luna' }) },
       aiKnowledgeDocument: { findFirst: vi.fn().mockResolvedValue(null) },
+      quickReply: { findMany: vi.fn().mockResolvedValue([]) },
       message: { findFirst: vi.fn().mockResolvedValue({ id: 'message-1' }), findMany: vi.fn().mockResolvedValue([inbound]), create: messageCreate },
       chatbotSession: { update: vi.fn().mockResolvedValue({}) },
     };
@@ -370,6 +376,7 @@ describe('processamento estruturado da IA', () => {
         openAiApiKeyEncrypted: encryptTestSecret('chave-da-organizacao', 'segredo-de-criptografia-do-teste'),
       }) },
       aiKnowledgeDocument: { findFirst: vi.fn().mockResolvedValue({ id: 'knowledge-1' }) },
+      quickReply: { findMany: vi.fn().mockResolvedValue([]) },
       message: {
         findFirst: vi.fn().mockResolvedValue({ id: 'message-initial' }),
         findMany: vi.fn().mockResolvedValueOnce([currentInbound]).mockResolvedValueOnce([firstInbound]),
@@ -433,6 +440,7 @@ describe('processamento estruturado da IA', () => {
       conversation: { findUnique: vi.fn().mockImplementation((query) => query.include || query.select?.contact ? conversation : { assigneeId: null }) },
       organizationAiSettings: { findUnique: vi.fn().mockResolvedValue({ enabled: true, globalInstructions: 'Em bots, envie somente [SEM_RESPOSTA].', model: 'gpt-5.6-luna' }) },
       aiKnowledgeDocument: { findFirst: vi.fn().mockResolvedValue(null) },
+      quickReply: { findMany: vi.fn().mockResolvedValue([]) },
       message: { findFirst: vi.fn().mockResolvedValue({ id: 'message-1' }), findMany: vi.fn().mockResolvedValue([inbound]), create: vi.fn() },
       conversationEvent: { create: vi.fn().mockResolvedValue({}) },
       chatbotSession: { update: vi.fn().mockResolvedValue({}) },
@@ -454,6 +462,97 @@ describe('processamento estruturado da IA', () => {
       data: expect.objectContaining({ status: 'COMPLETED', result: expect.objectContaining({ silent: true }) }),
     }));
     expect(db.chatbotSession.update).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ status: 'WAITING' }) }));
+  });
+
+  it('mapeia o tipo de mensagem pelo arquivo do material', () => {
+    expect(materialMessageType('application/pdf')).toBe('document');
+    expect(materialMessageType('image/png')).toBe('image');
+    expect(materialMessageType('video/mp4')).toBe('video');
+    expect(materialMessageType('audio/ogg')).toBe('audio');
+    expect(materialMessageType(null)).toBe('text');
+  });
+
+  it('descreve materiais disponíveis e já enviados no prompt', () => {
+    const base = { text: null, media: null, quickReplyId: 'q', usage: 'Quando pedirem' };
+    const text = aiMaterialsInstructions([
+      { ...base, key: 'M1', title: 'Apresentação', alreadySent: false },
+      { ...base, key: 'M2', title: 'Site', alreadySent: true },
+    ]);
+    expect(text).toContain('- M1: Apresentação. Quando usar: Quando pedirem');
+    expect(text).not.toContain('M2:');
+    expect(text).toContain('Já enviados nesta conversa (não envie de novo): Site.');
+    expect(aiMaterialsInstructions([])).toBe('');
+  });
+
+  it('envia o material escolhido pela IA depois da resposta e não oferece de novo o que já foi enviado', async () => {
+    vi.stubEnv('AI_ASSISTANT_ENABLED', 'true');
+    const startedAt = new Date('2026-12-02T14:00:00.000Z');
+    const inbound = {
+      id: 'message-1', direction: 'INBOUND', type: 'text', text: 'Me manda uma apresentação de vocês', transcriptionStatus: null,
+      transcriptionText: null, transcriptionError: null, createdAt: startedAt, media: [],
+    };
+    const generation = {
+      id: 'generation-material', organizationId: 'org-1', conversationId: 'conversation-1', chatbotSessionId: 'session-1',
+      type: 'CHATBOT_REPLY', status: 'PENDING', sourceLastMessageId: 'message-1',
+      input: { nodeId: 'ai-1', nextNodeId: 'handoff-1', turnCount: 1, maxInteractions: 6, minimumConfidence: 65 },
+    };
+    const conversation = {
+      id: 'conversation-1', organizationId: 'org-1', instanceId: 'instance-1', assigneeId: null, teamId: null,
+      contact: { id: 'contact-1', name: 'Maria', phone: '+5545999999999', email: null, jobTitle: null, companies: [] },
+      chatbotSession: { id: 'session-1', startedAt, context: {} },
+    };
+    const messageCreate = vi.fn().mockResolvedValue({});
+    const db = {
+      conversationAiGeneration: {
+        findUnique: vi.fn().mockImplementation((query) => query.select ? { status: 'RUNNING' } : generation),
+        updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+        update: vi.fn().mockResolvedValue({}),
+      },
+      conversation: { findUnique: vi.fn().mockImplementation((query) => query.include || query.select?.contact ? conversation : { assigneeId: null }) },
+      organizationAiSettings: { findUnique: vi.fn().mockResolvedValue({ enabled: true, globalInstructions: '', model: 'gpt-5.6-luna' }) },
+      aiKnowledgeDocument: { findFirst: vi.fn().mockResolvedValue(null) },
+      quickReply: { findMany: vi.fn().mockResolvedValue([
+        {
+          id: 'qr-pdf', title: 'Apresentação SGA', aiUsage: 'Quando pedirem apresentação ou portfólio', text: 'Segue a nossa carta de apresentação:',
+          mediaAsset: { id: 'asset-1', key: 'org-1/carta.pdf', filename: 'carta.pdf', contentType: 'application/pdf', sizeBytes: 1000 },
+        },
+        { id: 'qr-site', title: 'Site SGA', aiUsage: 'Quando pedirem o site', text: 'https://controleaguaegas.com.br', mediaAsset: null },
+      ]) },
+      message: {
+        findFirst: vi.fn().mockResolvedValue({ id: 'message-1' }),
+        findMany: vi.fn().mockImplementation((query) => query.where?.payload
+          ? [{ payload: { source: 'ai_material', aiMaterial: { quickReplyId: 'qr-site', title: 'Site SGA' } } }]
+          : [inbound]),
+        create: messageCreate,
+      },
+      chatbotSession: { update: vi.fn().mockResolvedValue({}) },
+    };
+    const outboundQueue = { add: vi.fn().mockResolvedValue({}) };
+    const ai = { generate: vi.fn().mockResolvedValue({
+      data: { reply: 'Claro! Vou te mandar nossa apresentação', action: 'continue', confidence: 0.9, proposal: null, materials: ['M1', 'M2'] },
+      model: 'gpt-5.6-luna', metrics: {}, sources: [],
+    }) };
+    const processor = new AiGenerationProcessor(db as never, { add: vi.fn() } as never, outboundQueue as never, { add: vi.fn() } as never, { add: vi.fn() } as never, ai as never);
+
+    await expect(processor.process({ data: { generationId: 'generation-material' } } as never)).resolves.toMatchObject({ payload: { status: 'COMPLETED' } });
+
+    const request = ai.generate.mock.calls[0][0];
+    expect(request.system).toContain('- M1: Apresentação SGA. Quando usar: Quando pedirem apresentação ou portfólio');
+    expect(request.system).toContain('Já enviados nesta conversa (não envie de novo): Site SGA.');
+    expect(request.schema.properties.materials.items.enum).toEqual(['M1']);
+    expect(messageCreate).toHaveBeenCalledTimes(2);
+    expect(messageCreate.mock.calls[0][0].data).toMatchObject({ type: 'text', text: 'Claro! Vou te mandar nossa apresentação' });
+    expect(messageCreate.mock.calls[1][0].data).toMatchObject({
+      type: 'document',
+      text: 'Segue a nossa carta de apresentação:',
+      providerMessageId: 'ai:generation-material:material:qr-pdf',
+      payload: expect.objectContaining({
+        source: 'ai_material', mediaKey: 'org-1/carta.pdf',
+        aiMaterial: expect.objectContaining({ quickReplyId: 'qr-pdf', mediaAssetId: 'asset-1', filename: 'carta.pdf' }),
+      }),
+    });
+    expect(outboundQueue.add.mock.calls[0][2]).not.toHaveProperty('delay');
+    expect(outboundQueue.add.mock.calls[1][2]).toMatchObject({ delay: 4_000 });
   });
 
   it('notifica somente membros da equipe quando a IA transfere o ticket para atendimento', async () => {
