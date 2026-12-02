@@ -1,4 +1,4 @@
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import type { AuthContext } from '../auth/types.js';
 import { MediaService } from '../media/media.service.js';
@@ -9,7 +9,11 @@ export type QuickReplyInput = {
   shortcut: string;
   text?: string | null;
   mediaAssetId?: string | null;
+  aiEnabled?: boolean;
+  aiUsage?: string | null;
 };
+
+const AI_USAGE_MAX_LENGTH = 500;
 
 const quickReplyInclude = {
   mediaAsset: { select: { id: true, filename: true, contentType: true, sizeBytes: true } },
@@ -52,6 +56,7 @@ export class QuickRepliesService {
   async create(auth: AuthContext, input: QuickReplyInput) {
     if (!auth.userId) throw new BadRequestException('A resposta rápida exige um usuário autenticado');
     const data = this.validate(input);
+    this.assertCanChangeAiSettings(auth, { aiEnabled: false, aiUsage: null }, data);
     if (data.mediaAssetId) await this.media.confirmQuickReplyAsset(auth, data.mediaAssetId);
     try {
       const quickReply = await this.db.quickReply.create({
@@ -66,6 +71,8 @@ export class QuickRepliesService {
         title: quickReply.title,
         shortcut: quickReply.shortcut,
         mediaAssetId: quickReply.mediaAssetId,
+        aiEnabled: quickReply.aiEnabled,
+        aiUsage: quickReply.aiUsage,
       });
       return quickReply;
     } catch (error) {
@@ -82,7 +89,10 @@ export class QuickRepliesService {
       shortcut: input.shortcut ?? current.shortcut,
       text: input.text === undefined ? current.text : input.text,
       mediaAssetId,
+      aiEnabled: input.aiEnabled === undefined ? current.aiEnabled : input.aiEnabled,
+      aiUsage: input.aiUsage === undefined ? current.aiUsage : input.aiUsage,
     });
+    this.assertCanChangeAiSettings(auth, current, data);
     if (replacingMedia && data.mediaAssetId) await this.media.confirmQuickReplyAsset(auth, data.mediaAssetId, current.id);
     try {
       const quickReply = await this.db.quickReply.update({
@@ -94,10 +104,14 @@ export class QuickRepliesService {
         title: current.title,
         shortcut: current.shortcut,
         mediaAssetId: current.mediaAssetId,
+        aiEnabled: current.aiEnabled,
+        aiUsage: current.aiUsage,
       }, {
         title: quickReply.title,
         shortcut: quickReply.shortcut,
         mediaAssetId: quickReply.mediaAssetId,
+        aiEnabled: quickReply.aiEnabled,
+        aiUsage: quickReply.aiUsage,
       });
       if (replacingMedia && current.mediaAssetId && current.mediaAssetId !== quickReply.mediaAssetId) {
         await this.media.deleteAsset(auth, current.mediaAssetId).catch(() => undefined);
@@ -135,16 +149,31 @@ export class QuickRepliesService {
     });
   }
 
+  /** Liberar uma resposta para a IA muda o que o atendimento automático envia: restrito a administradores. */
+  private assertCanChangeAiSettings(
+    auth: AuthContext,
+    current: { aiEnabled: boolean; aiUsage: string | null },
+    next: { aiEnabled: boolean; aiUsage: string | null },
+  ) {
+    if (current.aiEnabled === next.aiEnabled && current.aiUsage === next.aiUsage) return;
+    if (auth.roleKey !== 'admin') throw new ForbiddenException('Somente administradores podem liberar respostas rápidas para a IA');
+  }
+
   private validate(input: QuickReplyInput) {
     const title = String(input.title || '').trim();
     const shortcut = normalizedShortcut(input.shortcut);
     const text = String(input.text || '').trim() || null;
     const mediaAssetId = String(input.mediaAssetId || '').trim() || null;
+    if (input.aiEnabled !== undefined && typeof input.aiEnabled !== 'boolean') throw new BadRequestException('Informe se a IA pode enviar esta resposta');
+    const aiEnabled = input.aiEnabled === true;
+    const aiUsage = typeof input.aiUsage === 'string' ? input.aiUsage.trim() || null : null;
+    if (aiUsage && aiUsage.length > AI_USAGE_MAX_LENGTH) throw new BadRequestException(`Descreva quando a IA deve usar em até ${AI_USAGE_MAX_LENGTH} caracteres`);
+    if (aiEnabled && !aiUsage) throw new BadRequestException('Descreva quando a IA deve enviar esta resposta');
     if (!title || title.length > 100) throw new BadRequestException('Informe um nome de até 100 caracteres');
     if (!shortcut || shortcut.length < 2) throw new BadRequestException('Informe um atalho com pelo menos 2 caracteres');
     if (text && text.length > 4096) throw new BadRequestException('O texto deve ter no máximo 4096 caracteres');
     if (!text && !mediaAssetId) throw new BadRequestException('Informe um texto ou anexo');
-    return { title, shortcut, text, mediaAssetId };
+    return { title, shortcut, text, mediaAssetId, aiEnabled, aiUsage };
   }
 
   private audit(auth: AuthContext, action: string, entityId: string, before: object | null, after: object | null) {

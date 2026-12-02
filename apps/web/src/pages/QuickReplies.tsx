@@ -1,7 +1,7 @@
 import { type DragEvent, type FormEvent, useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { FileText, Image, Paperclip, Pencil, Plus, Search, Trash2, Upload, X } from 'lucide-react';
-import { QuickRepliesIcon } from '../icons';
+import { AiIcon, QuickRepliesIcon } from '../icons';
 import { api, apiErrorMessage, type Envelope } from '../lib/api';
 import { toast } from '../lib/toast';
 import { Button, Empty, Field, Modal, PageLoading } from '../components/ui';
@@ -16,7 +16,11 @@ export type QuickReply = {
   updatedAt: string;
   createdBy: { id: string; name: string };
   mediaAsset?: { id: string; filename: string; contentType: string; sizeBytes: number } | null;
+  aiEnabled?: boolean;
+  aiUsage?: string | null;
 };
+
+const AI_USAGE_MAX_LENGTH = 500;
 
 const QUICK_REPLY_ACCEPT = 'image/jpeg,image/png,image/webp,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document';
 const QUICK_REPLY_TYPES = new Set(QUICK_REPLY_ACCEPT.split(','));
@@ -53,16 +57,19 @@ export function QuickRepliesPage() {
     {replies.length ? <div className="quick-reply-grid">{replies.map((reply) => <article className="quick-reply-card" key={reply.id}>
       <header><span className="quick-reply-icon"><QuickRepliesIcon size={19} /></span><div><h3>{reply.title}</h3><code>/{reply.shortcut}</code></div>{canWrite && <div className="quick-reply-actions"><button type="button" onClick={() => setEditing(reply)} aria-label={`Editar ${reply.title}`} title="Editar"><Pencil size={16} /></button><button type="button" onClick={() => setDeleting(reply)} aria-label={`Excluir ${reply.title}`} title="Excluir"><Trash2 size={16} /></button></div>}</header>
       <p>{reply.text || 'Resposta somente com anexo'}</p>
+      {reply.aiEnabled && <div className="quick-reply-ai-badge" title={reply.aiUsage || undefined}><AiIcon size={14} /><span><strong>A IA pode enviar</strong><small>{reply.aiUsage}</small></span></div>}
       {reply.mediaAsset && <div className="quick-reply-attachment">{reply.mediaAsset.contentType.startsWith('image/') ? <Image size={16} /> : <FileText size={16} />}<span><strong>{reply.mediaAsset.filename}</strong><small>{fileSize(reply.mediaAsset.sizeBytes)}</small></span></div>}
       <footer>Criada por {reply.createdBy.name}</footer>
     </article>)}</div> : <Empty icon={<QuickRepliesIcon />} title={query.data?.data.length ? 'Nenhuma resposta encontrada' : 'Crie sua primeira resposta rápida'} description={query.data?.data.length ? 'Tente buscar por outro nome, atalho ou trecho do texto.' : 'Cadastre textos e anexos que a equipe poderá inserir no atendimento digitando /.'} action={canWrite && !query.data?.data.length ? <Button onClick={() => setEditing('new')}>Nova resposta</Button> : undefined} />}
-    {editing && <QuickReplyModal reply={editing === 'new' ? null : editing} onClose={() => setEditing(null)} onSaved={() => { setEditing(null); void client.invalidateQueries({ queryKey: ['quick-replies'] }); }} />}
+    {editing && <QuickReplyModal reply={editing === 'new' ? null : editing} isAdmin={user?.roleKey === 'admin'} onClose={() => setEditing(null)} onSaved={() => { setEditing(null); void client.invalidateQueries({ queryKey: ['quick-replies'] }); }} />}
     {deleting && <DeleteQuickReplyModal reply={deleting} onClose={() => setDeleting(null)} onDeleted={() => { setDeleting(null); void client.invalidateQueries({ queryKey: ['quick-replies'] }); }} />}
   </div>;
 }
 
-function QuickReplyModal({ reply, onClose, onSaved }: Readonly<{ reply: QuickReply | null; onClose(): void; onSaved(): void }>) {
+function QuickReplyModal({ reply, isAdmin, onClose, onSaved }: Readonly<{ reply: QuickReply | null; isAdmin: boolean; onClose(): void; onSaved(): void }>) {
   const [title, setTitle] = useState(reply?.title || '');
+  const [aiEnabled, setAiEnabled] = useState(Boolean(reply?.aiEnabled));
+  const [aiUsage, setAiUsage] = useState(reply?.aiUsage || '');
   const [shortcut, setShortcut] = useState(reply?.shortcut || '');
   const [text, setText] = useState(reply?.text || '');
   const [file, setFile] = useState<File | null>(null);
@@ -80,7 +87,11 @@ function QuickReplyModal({ reply, onClose, onSaved }: Readonly<{ reply: QuickRep
         if (!uploaded.ok) throw new Error('Não foi possível concluir o upload do anexo');
         mediaAssetId = created.data.id;
       } else if (removeCurrentFile) mediaAssetId = null;
-      const body = { title, shortcut, text, ...(mediaAssetId !== undefined ? { mediaAssetId } : {}) };
+      const body = {
+        title, shortcut, text,
+        ...(mediaAssetId !== undefined ? { mediaAssetId } : {}),
+        ...(isAdmin ? { aiEnabled, aiUsage: aiUsage.trim() || null } : {}),
+      };
       return api<Envelope<QuickReply>>(reply ? `/quick-replies/${reply.id}` : '/quick-replies', {
         method: reply ? 'PATCH' : 'POST', body: JSON.stringify(body),
       });
@@ -102,7 +113,8 @@ function QuickReplyModal({ reply, onClose, onSaved }: Readonly<{ reply: QuickRep
     chooseFile(event.dataTransfer.files?.[0] || null);
   };
   const hasAttachment = Boolean(file || (reply?.mediaAsset && !removeCurrentFile));
-  const canSubmit = Boolean(title.trim() && shortcut.trim() && (text.trim() || hasAttachment));
+  const aiUsageMissing = isAdmin && aiEnabled && !aiUsage.trim();
+  const canSubmit = Boolean(title.trim() && shortcut.trim() && (text.trim() || hasAttachment)) && !aiUsageMissing;
 
   return <Modal title={reply ? 'Editar resposta rápida' : 'Nova resposta rápida'} onClose={() => !mutation.isPending && onClose()} width={640}>
     <form className="modal-form quick-reply-form" onSubmit={(event: FormEvent) => { event.preventDefault(); if (canSubmit) mutation.mutate(); }}>
@@ -115,6 +127,10 @@ function QuickReplyModal({ reply, onClose, onSaved }: Readonly<{ reply: QuickRep
       {fileError && <p className="form-error">{fileError}</p>}
       {file && <div className="quick-reply-selected-file"><Paperclip size={16} /><span><strong>{file.name}</strong><small>{fileSize(file.size)}</small></span><button type="button" onClick={() => setFile(null)} aria-label="Remover novo anexo"><X size={16} /></button></div>}
       {!file && reply?.mediaAsset && !removeCurrentFile && <div className="quick-reply-selected-file"><Paperclip size={16} /><span><strong>{reply.mediaAsset.filename}</strong><small>Anexo atual · {fileSize(reply.mediaAsset.sizeBytes)}</small></span><button type="button" onClick={() => setRemoveCurrentFile(true)} aria-label="Remover anexo atual"><X size={16} /></button></div>}
+      <fieldset className="quick-reply-ai-settings" disabled={!isAdmin}>
+        <label className="quick-reply-ai-toggle"><input type="checkbox" checked={aiEnabled} onChange={(event) => setAiEnabled(event.target.checked)} /><span><strong>A IA pode enviar esta resposta</strong><small>{isAdmin ? 'O atendimento por IA envia o texto e o anexo quando a situação abaixo acontecer.' : 'Somente administradores podem alterar o uso pela IA.'}</small></span></label>
+        {aiEnabled && <label className={`field ${aiUsageMissing ? 'field-invalid' : ''}`}><span>Quando a IA deve enviar</span><textarea rows={3} maxLength={AI_USAGE_MAX_LENGTH} value={aiUsage} onChange={(event) => setAiUsage(event.target.value)} placeholder="Ex.: quando o lead pedir apresentação, portfólio ou material sobre o sistema" />{aiUsageMissing ? <small className="field-error">Descreva quando a IA deve enviar.</small> : <small>{aiUsage.length} / {AI_USAGE_MAX_LENGTH} caracteres</small>}</label>}
+      </fieldset>
       <div className="modal-actions"><Button type="button" variant="secondary" onClick={onClose} disabled={mutation.isPending}>Cancelar</Button><Button type="submit" loading={mutation.isPending} disabled={!canSubmit}>{reply ? 'Salvar alterações' : 'Criar resposta'}</Button></div>
     </form>
   </Modal>;
