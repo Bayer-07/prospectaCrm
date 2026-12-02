@@ -4,7 +4,7 @@ import type { FollowUpAlertEmailJob } from '@prospecta/contracts';
 import { projectTaskActivity, projectWhatsappMessageActivity } from '@prospecta/database';
 import { normalizeWhatsappDocumentMetadata } from '@prospecta/contracts/whatsapp-document';
 import { EvolutionClient } from './evolution-client.js';
-import { signedMediaUrl, storedMediaBase64 } from './storage.js';
+import { deleteStoredMedia, signedMediaUrl, storedMediaBase64 } from './storage.js';
 
 type FollowUpStepContext = {
   id: string;
@@ -23,6 +23,7 @@ type FollowUpStepContext = {
 
 const OUTBOUND_MESSAGE_SELECT = {
   id: true,
+  instanceId: true,
   conversationId: true,
   providerMessageId: true,
   type: true,
@@ -160,11 +161,17 @@ export class OutboundProcessor {
     const now = new Date();
     const nextStep = await this.nextFollowUpStep(message);
     const nextScheduledAt = nextStep ? new Date(now.getTime() + (nextStep.delaySeconds * 1_000)) : null;
+    const echo = await this.sentEcho(message, providerMessageId);
     await this.db.$transaction([
-      this.db.message.update({ where: { id: message.id }, data: { providerMessageId, status: 'SENT', sentAt: now, payload: { ...payload, provider: { key: result.key || null, message: result.message || null } } } }),
+      ...(echo ? [
+        this.db.activity.deleteMany({ where: { sourceType: 'WHATSAPP_MESSAGE', sourceId: echo.id } }),
+        this.db.message.delete({ where: { id: echo.id } }),
+      ] : []),
+      this.db.message.update({ where: { id: message.id }, data: { providerMessageId, status: echo?.status || 'SENT', sentAt: now, payload: { ...payload, provider: { key: result.key || null, message: result.message || null } } } }),
       this.db.conversation.update({ where: { id: message.conversationId }, data: { lastMessageAt: now, firstResponseAt: message.conversation.firstResponseAt || now } }),
       ...this.followUpSentOperations(message, nextStep, nextScheduledAt, now),
     ]);
+    if (echo?.mediaKeys.length) await deleteStoredMedia(echo.mediaKeys).catch(() => undefined);
     const activity = await projectWhatsappMessageActivity(this.db, message.id);
     if (message.followUpStep && !nextStep) await projectTaskActivity(this.db, message.followUpStep.followUp.taskId, 'AUTOMATION');
     await this.enqueueNextFollowUpStep(message, nextStep, nextScheduledAt);
@@ -174,6 +181,22 @@ export class OutboundProcessor {
       tasksUpdated: Boolean(message.followUpStep),
       activityUpdated: Boolean(activity),
     };
+  }
+
+  /**
+   * Envios de mídia demoram: o webhook do próprio envio (fromMe) pode chegar antes da resposta da
+   * Evolution e ser importado como mensagem nova com o mesmo id do WhatsApp. Essa cópia é fundida
+   * aqui; sem isso, gravar o id falharia e a nova tentativa do job reenviaria a mensagem ao cliente.
+   */
+  private async sentEcho(message: OutboundMessage, providerMessageId: string) {
+    if (providerMessageId === message.providerMessageId) return null;
+    const echo = await this.db.message.findFirst({
+      where: { instanceId: message.instanceId, providerMessageId, id: { not: message.id } },
+      select: { id: true, conversationId: true, direction: true, status: true, media: { select: { key: true } } },
+    });
+    if (!echo || echo.direction !== 'OUTBOUND' || echo.conversationId !== message.conversationId) return null;
+    const delivered = ['DELIVERED', 'READ'].includes(echo.status);
+    return { id: echo.id, status: delivered ? echo.status : 'SENT' as const, mediaKeys: echo.media.map((media) => media.key) };
   }
 
   private nextFollowUpStep(message: OutboundMessage) {
