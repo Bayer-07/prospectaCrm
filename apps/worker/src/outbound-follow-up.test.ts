@@ -9,6 +9,7 @@ vi.mock('@prospecta/database', () => ({
 vi.mock('./storage.js', () => ({
   signedMediaUrl: vi.fn().mockResolvedValue('http://minio.local/proposta-assinada'),
   storedMediaBase64: vi.fn().mockResolvedValue('audio-base64'),
+  deleteStoredMedia: vi.fn().mockResolvedValue(undefined),
 }));
 
 describe('sequência de mensagens do follow-up', () => {
@@ -31,7 +32,7 @@ describe('sequência de mensagens do follow-up', () => {
     };
     const nextStep = { id: 'step-2', delaySeconds: 120, position: 1, status: 'PENDING' };
     const db = {
-      message: { findUnique: vi.fn().mockResolvedValue(message), update: vi.fn().mockResolvedValue({}) },
+      message: { findFirst: vi.fn().mockResolvedValue(null), findUnique: vi.fn().mockResolvedValue(message), update: vi.fn().mockResolvedValue({}) },
       conversation: { update: vi.fn().mockResolvedValue({}) },
       conversationFollowUpStep: { findFirst: vi.fn().mockResolvedValue(nextStep), update: vi.fn().mockResolvedValue({}) },
       conversationFollowUp: { update: vi.fn() },
@@ -78,7 +79,7 @@ describe('sequência de mensagens do follow-up', () => {
       followUpStep: { id: 'step-document', position: 0, status: 'QUEUED', followUp },
     };
     const db = {
-      message: { findUnique: vi.fn().mockResolvedValue(message), update: vi.fn().mockResolvedValue({}) },
+      message: { findFirst: vi.fn().mockResolvedValue(null), findUnique: vi.fn().mockResolvedValue(message), update: vi.fn().mockResolvedValue({}) },
       conversation: { update: vi.fn().mockResolvedValue({}) },
       conversationFollowUpStep: { findFirst: vi.fn().mockResolvedValue(null), update: vi.fn().mockResolvedValue({}) },
       conversationFollowUp: { update: vi.fn().mockResolvedValue({}) },
@@ -121,7 +122,7 @@ describe('sequência de mensagens do follow-up', () => {
       followUpStep: null,
     };
     const db = {
-      message: { findUnique: vi.fn().mockResolvedValue(message), update: vi.fn().mockResolvedValue({}) },
+      message: { findFirst: vi.fn().mockResolvedValue(null), findUnique: vi.fn().mockResolvedValue(message), update: vi.fn().mockResolvedValue({}) },
       mediaAsset: { findUnique: vi.fn().mockResolvedValue({ key: mediaKey, filename: 'Contrato', contentType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' }) },
       conversation: { update: vi.fn().mockResolvedValue({}) },
       $transaction: vi.fn((operations: Array<Promise<unknown>>) => Promise.all(operations)),
@@ -138,6 +139,53 @@ describe('sequência de mensagens do follow-up', () => {
     expect(evolution.send).toHaveBeenCalledWith('comercial', expect.objectContaining({
       fileName: 'Contrato.docx',
       mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    }));
+  });
+});
+
+describe('eco do próprio envio', () => {
+  it('funde a cópia importada pelo webhook em vez de falhar e reenviar a mídia', async () => {
+    const message = {
+      id: 'message-ai-pdf',
+      instanceId: 'instance-1',
+      conversationId: 'conversation-1',
+      providerMessageId: 'ai:generation-1:material:qr-pdf',
+      type: 'document',
+      text: 'Segue a nossa carta de apresentação:',
+      status: 'QUEUED',
+      payload: { automated: true, mediaKey: 'organization-1/carta.pdf' },
+      media: [],
+      instance: { instanceKey: 'comercial' },
+      conversation: { remoteJid: '5545999999999@s.whatsapp.net', assigneeId: null, firstResponseAt: null, contact: { phone: '+5545999999999' }, chatbotSession: { status: 'WAITING' } },
+      followUpStep: null,
+    };
+    const echo = { id: 'message-echo', conversationId: 'conversation-1', direction: 'OUTBOUND', status: 'DELIVERED', media: [{ key: 'organization-1/echo.pdf' }] };
+    const db = {
+      message: {
+        findUnique: vi.fn().mockResolvedValue(message),
+        findFirst: vi.fn().mockResolvedValue(echo),
+        update: vi.fn().mockResolvedValue({}),
+        delete: vi.fn().mockResolvedValue({}),
+      },
+      mediaAsset: { findUnique: vi.fn().mockResolvedValue({ key: 'organization-1/carta.pdf', filename: 'carta.pdf', contentType: 'application/pdf' }) },
+      activity: { deleteMany: vi.fn().mockResolvedValue({ count: 1 }) },
+      conversation: { update: vi.fn().mockResolvedValue({}) },
+      $transaction: vi.fn((operations: Array<Promise<unknown>>) => Promise.all(operations)),
+    };
+    const evolution = { send: vi.fn().mockResolvedValue({ key: { id: 'WA-123' } }) };
+    const processor = new OutboundProcessor(db as never, evolution as never, { add: vi.fn() } as never, { add: vi.fn() } as never);
+
+    await processor.process({ data: { messageId: 'message-ai-pdf' }, attemptsMade: 0, opts: { attempts: 5 } } as never);
+
+    expect(evolution.send).toHaveBeenCalledTimes(1);
+    expect(db.message.findFirst).toHaveBeenCalledWith(expect.objectContaining({
+      where: { instanceId: 'instance-1', providerMessageId: 'WA-123', id: { not: 'message-ai-pdf' } },
+    }));
+    expect(db.activity.deleteMany).toHaveBeenCalledWith({ where: { sourceType: 'WHATSAPP_MESSAGE', sourceId: 'message-echo' } });
+    expect(db.message.delete).toHaveBeenCalledWith({ where: { id: 'message-echo' } });
+    expect(db.message.update).toHaveBeenCalledWith(expect.objectContaining({
+      where: { id: 'message-ai-pdf' },
+      data: expect.objectContaining({ providerMessageId: 'WA-123', status: 'DELIVERED' }),
     }));
   });
 });
