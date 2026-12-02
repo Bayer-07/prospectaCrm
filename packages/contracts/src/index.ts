@@ -18,6 +18,7 @@ export type { WhatsappDocumentContentType, WhatsappDocumentMetadata } from './wh
 
 export {
   contactTemplateVariables,
+  currentDate,
   currentWeekday,
   DEFAULT_TEMPLATE_TIME_ZONE,
   renderPromptTemplateVariables,
@@ -32,7 +33,9 @@ export {
   campaignSendingWindowState,
   effectiveCampaignSendingWindow,
   FULL_DAY_CAMPAIGN_SENDING_WINDOW,
+  nextSendingWindowTime,
   storedCampaignSendingWindow,
+  zonedDateTimeToUtc,
 } from './campaign-sending-window.js';
 export type { CampaignSendingWindow, CampaignSendingWindowState } from './campaign-sending-window.js';
 

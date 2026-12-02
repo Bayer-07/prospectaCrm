@@ -28,6 +28,7 @@ describe('variáveis de mensagem', () => {
       cargo: 'Síndica',
       saudacao: 'Boa tarde',
       dia_semana: 'Segunda-feira',
+      data_atual: '10/08/2026',
     });
   });
 

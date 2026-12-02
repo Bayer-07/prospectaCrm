@@ -60,6 +60,13 @@ export function currentWeekday(
   return weekday.charAt(0).toLocaleUpperCase('pt-BR') + weekday.slice(1);
 }
 
+export function currentDate(
+  date = new Date(),
+  timeZone = DEFAULT_TEMPLATE_TIME_ZONE,
+) {
+  return new Intl.DateTimeFormat('pt-BR', { timeZone, day: '2-digit', month: '2-digit', year: 'numeric' }).format(date);
+}
+
 /** Variáveis que dependem do momento do envio e não podem ser sobrescritas pelo chamador. */
 export function sendTimeTemplateVariables(
   date = new Date(),
@@ -68,6 +75,7 @@ export function sendTimeTemplateVariables(
   return {
     saudacao: timeBasedGreeting(date, timeZone),
     dia_semana: currentWeekday(date, timeZone),
+    data_atual: currentDate(date, timeZone),
   };
 }
 
