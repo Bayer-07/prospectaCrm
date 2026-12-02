@@ -6,6 +6,8 @@ export type EvolutionSendInput = {
   mediaBase64?: string;
   fileName?: string;
   mimeType?: string;
+  /** Tempo, em ms, que o WhatsApp mostra "digitando…" antes da mensagem de texto. */
+  typingDelayMs?: number;
   quoted?: { key: Record<string, unknown>; message: Record<string, unknown> };
 };
 
@@ -46,7 +48,7 @@ export class EvolutionClient {
     isAudio: boolean,
   ) {
     const quoted = input.quoted ? { quoted: input.quoted } : {};
-    if (isText) return { number, text: input.text || '', delay: 0, linkPreview: true, ...quoted };
+    if (isText) return { number, text: input.text || '', delay: this.typingDelay(input.typingDelayMs), linkPreview: true, ...quoted };
     if (isAudio) {
       const audio = input.mediaBase64 || await this.audioBase64(input.mediaUrl!);
       return { number, audio, delay: 0, ...quoted };
@@ -55,6 +57,10 @@ export class EvolutionClient {
       ? { fileName: input.fileName, mimetype: input.mimeType }
       : {};
     return { number, mediatype: input.type, media: input.mediaUrl, caption: input.text || '', ...documentMetadata, ...quoted };
+  }
+
+  private typingDelay(value?: number) {
+    return Number.isFinite(value) ? Math.min(10_000, Math.max(0, Math.round(value!))) : 0;
   }
 
   private async audioBase64(url: string) {

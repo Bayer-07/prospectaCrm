@@ -5,6 +5,8 @@ import {
   generateInPortuguese,
   isProbablyEnglishText,
   isSilentChatbotReply,
+  typingDelayMs,
+  chatbotReplyMessages,
   nextAiFollowUp,
   aiMaterialsInstructions,
   materialMessageType,
@@ -161,7 +163,7 @@ describe('processamento estruturado da IA', () => {
     expect(validateChatbotDecision({
       reply: 'Vou entender melhor.', action: 'continue', confidence: 0.82,
       proposal: { name: ' Maria ', email: null, companyName: ' BZS ', unknown: 'ignorar' },
-    })).toEqual({ reply: 'Vou entender melhor.', action: 'continue', confidence: 0.82, proposal: { name: 'Maria', companyName: 'BZS' }, materials: [], followUp: { mode: 'none', at: null, reason: null } });
+    })).toEqual({ reply: 'Vou entender melhor.', messages: ['Vou entender melhor.'], action: 'continue', confidence: 0.82, proposal: { name: 'Maria', companyName: 'BZS' }, materials: [], followUp: { mode: 'none', at: null, reason: null } });
   });
 
   it('aguarda e agenda a transcrição antes de resumir um áudio', async () => {
@@ -560,7 +562,7 @@ describe('processamento estruturado da IA', () => {
       }),
     });
     expect(outboundQueue.add.mock.calls[0][2]).not.toHaveProperty('delay');
-    expect(outboundQueue.add.mock.calls[1][2]).toMatchObject({ delay: 4_000 });
+    expect(outboundQueue.add.mock.calls[1][2]).toMatchObject({ delay: typingDelayMs('Claro! Vou te mandar nossa apresentação') + 1_500 + 4_000 });
   });
 
   it('notifica somente membros da equipe quando a IA transfere o ticket para atendimento', async () => {
@@ -740,6 +742,80 @@ describe('retomada automática da IA', () => {
       where: { id: 'session-1' },
       data: expect.objectContaining({ context: expect.objectContaining({ aiFollowUp: expect.objectContaining({ kind: 'give_up' }) }) }),
     });
+  });
+});
+
+describe('várias mensagens por resposta', () => {
+  it('calcula o tempo de digitação pelo tamanho, com limites', () => {
+    expect(typingDelayMs('Oi')).toBe(1_200);
+    expect(typingDelayMs('a'.repeat(100))).toBe(5_100);
+    expect(typingDelayMs('a'.repeat(400))).toBe(8_000);
+  });
+
+  it('aceita o formato antigo com reply e limita a 3 mensagens', () => {
+    expect(chatbotReplyMessages({ reply: ' Olá ' })).toEqual(['Olá']);
+    expect(chatbotReplyMessages({ messages: ['A', ' ', 'B', 'C', 'D'] })).toEqual(['A', 'B', 'C']);
+  });
+
+  it('envia cada mensagem em sequência com digitação e os materiais depois da última', async () => {
+    vi.stubEnv('AI_ASSISTANT_ENABLED', 'true');
+    const startedAt = new Date('2026-12-02T14:00:00.000Z');
+    const inbound = {
+      id: 'message-1', direction: 'INBOUND', type: 'text', text: 'Trabalhamos sim, fazemos tudo em planilha', transcriptionStatus: null,
+      transcriptionText: null, transcriptionError: null, createdAt: startedAt, media: [],
+    };
+    const generation = {
+      id: 'generation-parts', organizationId: 'org-1', conversationId: 'conversation-1', chatbotSessionId: 'session-1',
+      type: 'CHATBOT_REPLY', status: 'PENDING', sourceLastMessageId: 'message-1',
+      input: { nodeId: 'ai-1', nextNodeId: 'handoff-1', turnCount: 1, maxInteractions: 12, minimumConfidence: 65 },
+    };
+    const conversation = {
+      id: 'conversation-1', organizationId: 'org-1', instanceId: 'instance-1', assigneeId: null, teamId: null,
+      contact: { id: 'contact-1', name: 'Maria', phone: '+5545999999999', email: null, jobTitle: null, companies: [] },
+      chatbotSession: { id: 'session-1', startedAt, context: {} },
+    };
+    const messageCreate = vi.fn().mockResolvedValue({});
+    const db = {
+      conversationAiGeneration: {
+        findUnique: vi.fn().mockImplementation((query) => query.select ? { status: 'RUNNING' } : generation),
+        updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+        update: vi.fn().mockResolvedValue({}),
+      },
+      conversation: { findUnique: vi.fn().mockImplementation((query) => query.include || query.select?.contact ? conversation : { assigneeId: null }) },
+      organization: { findUnique: vi.fn().mockResolvedValue(null) },
+      organizationAiSettings: { findUnique: vi.fn().mockResolvedValue({ enabled: true, globalInstructions: '', model: 'gpt-5.6-luna' }) },
+      aiKnowledgeDocument: { findFirst: vi.fn().mockResolvedValue(null) },
+      quickReply: { findMany: vi.fn().mockResolvedValue([
+        { id: 'qr-site', title: 'Site SGA', aiUsage: 'Quando quiserem conhecer', text: 'https://controleaguaegas.com.br', mediaAsset: null },
+      ]) },
+      message: {
+        findFirst: vi.fn().mockResolvedValue({ id: 'message-1' }),
+        findMany: vi.fn().mockImplementation((query) => query.where?.payload ? [] : [inbound]),
+        create: messageCreate,
+      },
+      chatbotSession: { update: vi.fn().mockResolvedValue({}) },
+    };
+    const outboundQueue = { add: vi.fn().mockResolvedValue({}) };
+    const messages = ['Saquei!', 'No SGA o consumo de cada unidade já sai calculado', 'Hoje as leituras vocês fazem manual ou por app?'];
+    const ai = { generate: vi.fn().mockResolvedValue({
+      data: { messages, action: 'continue', confidence: 0.9, proposal: null, materials: ['M1'], followUp: { mode: 'nudge', at: null, reason: null } },
+      model: 'gpt-5.6-luna', metrics: {}, sources: [],
+    }) };
+    const processor = new AiGenerationProcessor(db as never, { add: vi.fn() } as never, outboundQueue as never, { add: vi.fn() } as never, { add: vi.fn() } as never, ai as never);
+
+    await processor.process({ data: { generationId: 'generation-parts' } } as never);
+
+    expect(ai.generate.mock.calls[0][0].prompt).toContain('de 1 a 3 mensagens curtas');
+    expect(messageCreate.mock.calls.map((call) => call[0].data.text)).toEqual([...messages, 'https://controleaguaegas.com.br']);
+    expect(messageCreate.mock.calls.map((call) => call[0].data.providerMessageId)).toEqual([
+      'ai:generation-parts', 'ai:generation-parts:part:2', 'ai:generation-parts:part:3', 'ai:generation-parts:material:qr-site:text',
+    ]);
+    expect(messageCreate.mock.calls[1][0].data.payload).toMatchObject({ part: 2, parts: 3, typingDelayMs: typingDelayMs(messages[1]) });
+    const delays = outboundQueue.add.mock.calls.map((call) => call[2].delay ?? 0);
+    const second = typingDelayMs(messages[0]) + 1_500;
+    const third = second + typingDelayMs(messages[1]) + 1_500;
+    const afterReply = third + typingDelayMs(messages[2]) + 1_500;
+    expect(delays).toEqual([0, second, third, afterReply + 4_000]);
   });
 });
 
