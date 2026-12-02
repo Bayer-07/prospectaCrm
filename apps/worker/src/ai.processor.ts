@@ -161,6 +161,14 @@ export function validateFollowUpSuggestion(value: unknown, expectedCount = MAX_F
   return { messages };
 }
 
+/**
+ * As instruções da organização pedem que a IA responda somente `[SEM_RESPOSTA]` quando
+ * quem escreveu foi uma resposta automática ou um bot. Esse marcador nunca vai ao cliente.
+ */
+export function isSilentChatbotReply(reply: string) {
+  return /\[\s*SEM[_ -]?RESPOSTA\s*\]/i.test(reply) || /^\s*SEM[_ -]?RESPOSTA\s*$/i.test(reply);
+}
+
 export function validateChatbotDecision(value: unknown): ChatbotDecision {
   const data = requiredObject(value, 'decisão precisa ser um objeto');
   if (data.action !== 'continue' && data.action !== 'handoff') throw new Error('Resposta inválida da IA: ação desconhecida');
@@ -475,8 +483,10 @@ export class AiGenerationProcessor {
     if (await this.chatbotWasInterrupted(generation)) return this.cancel(generation, 'Atendimento assumido por um usuário');
     const forcedHandoff = result.data.action === 'handoff' || result.data.confidence < minimumConfidence || turnCount >= maxInteractions;
     if (forcedHandoff) await this.createProposal(generation, context.contact.id, result.data.proposal);
-    await this.sendAutomatedMessage(generation, result.data.reply.trim(), { confidence: result.data.confidence, action: forcedHandoff ? 'handoff' : 'continue' }, context.messageVariables);
-    await this.complete(generation, result, { ...result.data, action: forcedHandoff ? 'handoff' : 'continue', knowledgeSources: result.sources });
+    const silent = isSilentChatbotReply(result.data.reply);
+    if (silent) await this.recordSilentReply(generation);
+    else await this.sendAutomatedMessage(generation, result.data.reply.trim(), { confidence: result.data.confidence, action: forcedHandoff ? 'handoff' : 'continue' }, context.messageVariables);
+    await this.complete(generation, result, { ...result.data, action: forcedHandoff ? 'handoff' : 'continue', silent, knowledgeSources: result.sources });
     if (forcedHandoff) await this.resumeChatbotAfterAi(generation, input);
     else await this.db.chatbotSession.update({
       where: { id: context.session.id },
@@ -687,6 +697,17 @@ export class AiGenerationProcessor {
       data: { status: 'STALE' },
     });
     await this.outboundQueue.add('send-message', { messageId }, { jobId: `message-${messageId}`, attempts: 5, backoff: { type: 'exponential', delay: 5_000 } });
+  }
+
+  private async recordSilentReply(generation: ConversationAiGeneration) {
+    if (!generation.conversationId) return;
+    await this.db.conversationEvent.create({ data: {
+      organizationId: generation.organizationId,
+      conversationId: generation.conversationId,
+      type: 'ai_silent',
+      text: 'IA identificou resposta automática ou bot e não enviou mensagem',
+      metadata: { generationId: generation.id },
+    } });
   }
 
   private async chatbotFailure(generation: ConversationAiGeneration, reason: string) {
