@@ -152,6 +152,7 @@ export class OutboundProcessor {
       mediaBase64,
       fileName: documentMetadata?.fileName,
       mimeType: documentMetadata?.mimeType,
+      typingDelayMs: message.type === 'text' ? Number(payload.typingDelayMs) || undefined : undefined,
       quoted,
     };
   }

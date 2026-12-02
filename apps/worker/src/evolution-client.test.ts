@@ -62,6 +62,14 @@ describe('contrato de envio Evolution', () => {
     expect(requests[0]).toMatchObject({ url: '/message/sendText/comercial', apiKey: 'test-key', body: { number: '5511999999999', text: 'Olá', linkPreview: true } });
   });
 
+  it('mostra "digitando…" pelo tempo pedido antes do texto, com limite de 10 s', async () => {
+    await new EvolutionClient().send('comercial', { number: '+5511999999999', type: 'text', text: 'Saquei!', typingDelayMs: 2_400 });
+    expect(requests.at(-1)).toMatchObject({ url: '/message/sendText/comercial', body: { text: 'Saquei!', delay: 2_400 } });
+    await new EvolutionClient().send('comercial', { number: '+5511999999999', type: 'text', text: 'Longa', typingDelayMs: 60_000 });
+    expect(requests.at(-1)).toMatchObject({ body: { delay: 10_000 } });
+    requests.splice(-2);
+  });
+
   it('solicita a prévia rica ao enviar uma URL', async () => {
     await new EvolutionClient().send('comercial', {
       number: '+5511999999999',
