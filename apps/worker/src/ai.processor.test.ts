@@ -4,6 +4,7 @@ import {
   AiGenerationProcessor,
   generateInPortuguese,
   isProbablyEnglishText,
+  isSilentChatbotReply,
   splitTranscript,
   validateChatbotDecision,
   validateFollowUpSuggestion,
@@ -395,6 +396,64 @@ describe('processamento estruturado da IA', () => {
       apiKey: 'chave-da-organizacao',
       vectorStoreId: 'vs-1',
     }));
+  });
+
+  it('reconhece o marcador de silêncio da IA', () => {
+    expect(isSilentChatbotReply('[SEM_RESPOSTA]')).toBe(true);
+    expect(isSilentChatbotReply(' [ sem_resposta ] ')).toBe(true);
+    expect(isSilentChatbotReply('SEM_RESPOSTA')).toBe(true);
+    expect(isSilentChatbotReply('Mensagem automática detectada. [SEM_RESPOSTA]')).toBe(true);
+    expect(isSilentChatbotReply('Olá! Sem resposta do financeiro ainda?')).toBe(false);
+  });
+
+  it('não envia nada ao cliente quando a IA responde [SEM_RESPOSTA]', async () => {
+    vi.stubEnv('AI_ASSISTANT_ENABLED', 'true');
+    const startedAt = new Date('2026-12-02T14:00:00.000Z');
+    const inbound = {
+      id: 'message-1', direction: 'INBOUND', type: 'text', text: 'Digite 1 para vendas, 2 para suporte', transcriptionStatus: null,
+      transcriptionText: null, transcriptionError: null, createdAt: startedAt, media: [],
+    };
+    const generation = {
+      id: 'generation-silent', organizationId: 'org-1', conversationId: 'conversation-1', chatbotSessionId: 'session-1',
+      type: 'CHATBOT_REPLY', status: 'PENDING', sourceLastMessageId: 'message-1',
+      input: { nodeId: 'ai-1', nextNodeId: 'handoff-1', turnCount: 1, maxInteractions: 6, minimumConfidence: 65 },
+    };
+    const conversation = {
+      id: 'conversation-1', organizationId: 'org-1', instanceId: 'instance-1', assigneeId: null, teamId: null,
+      contact: { id: 'contact-1', name: 'Maria', phone: '+5545999999999', email: null, jobTitle: null, companies: [] },
+      chatbotSession: { id: 'session-1', startedAt, context: {} },
+    };
+    const generationUpdate = vi.fn().mockResolvedValue({});
+    const db = {
+      conversationAiGeneration: {
+        findUnique: vi.fn().mockImplementation((query) => query.select ? { status: 'RUNNING' } : generation),
+        updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+        update: generationUpdate,
+      },
+      conversation: { findUnique: vi.fn().mockImplementation((query) => query.include || query.select?.contact ? conversation : { assigneeId: null }) },
+      organizationAiSettings: { findUnique: vi.fn().mockResolvedValue({ enabled: true, globalInstructions: 'Em bots, envie somente [SEM_RESPOSTA].', model: 'gpt-5.6-luna' }) },
+      aiKnowledgeDocument: { findFirst: vi.fn().mockResolvedValue(null) },
+      message: { findFirst: vi.fn().mockResolvedValue({ id: 'message-1' }), findMany: vi.fn().mockResolvedValue([inbound]), create: vi.fn() },
+      conversationEvent: { create: vi.fn().mockResolvedValue({}) },
+      chatbotSession: { update: vi.fn().mockResolvedValue({}) },
+    };
+    const outboundQueue = { add: vi.fn() };
+    const ai = { generate: vi.fn().mockResolvedValue({
+      data: { reply: '[SEM_RESPOSTA]', action: 'continue', confidence: 0.95, proposal: null },
+      model: 'gpt-5.6-luna', metrics: {}, sources: [],
+    }) };
+    const processor = new AiGenerationProcessor(db as never, { add: vi.fn() } as never, outboundQueue as never, { add: vi.fn() } as never, { add: vi.fn() } as never, ai as never);
+
+    await expect(processor.process({ data: { generationId: 'generation-silent' } } as never)).resolves.toMatchObject({ payload: { status: 'COMPLETED' } });
+
+    expect(db.message.create).not.toHaveBeenCalled();
+    expect(outboundQueue.add).not.toHaveBeenCalled();
+    expect(db.conversationEvent.create).toHaveBeenCalledWith({ data: expect.objectContaining({ type: 'ai_silent', conversationId: 'conversation-1' }) });
+    expect(generationUpdate).toHaveBeenCalledWith(expect.objectContaining({
+      where: { id: 'generation-silent' },
+      data: expect.objectContaining({ status: 'COMPLETED', result: expect.objectContaining({ silent: true }) }),
+    }));
+    expect(db.chatbotSession.update).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ status: 'WAITING' }) }));
   });
 
   it('notifica somente membros da equipe quando a IA transfere o ticket para atendimento', async () => {
