@@ -105,3 +105,42 @@ export function campaignSendingWindowState(
   }
   return { open: false, nextOpenAt: null };
 }
+
+/** Primeiro instante permitido pela janela a partir de `date` (o próprio `date` se a janela estiver aberta). */
+export function nextSendingWindowTime(
+  window: CampaignSendingWindow,
+  date: Date,
+  timeZone: string = DEFAULT_TEMPLATE_TIME_ZONE,
+) {
+  const state = campaignSendingWindowState(window, date, timeZone);
+  return state.open ? date : state.nextOpenAt || date;
+}
+
+const zonedOffsetFormatters = new Map<string, Intl.DateTimeFormat>();
+
+function zonedOffsetMinutes(date: Date, timeZone: string) {
+  let formatter = zonedOffsetFormatters.get(timeZone);
+  if (!formatter) {
+    formatter = new Intl.DateTimeFormat('en-US', {
+      timeZone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+    });
+    zonedOffsetFormatters.set(timeZone, formatter);
+  }
+  const parts = Object.fromEntries(formatter.formatToParts(date).map((part) => [part.type, part.value]));
+  const asUtc = Date.UTC(Number(parts.year), Number(parts.month) - 1, Number(parts.day), Number(parts.hour) % 24, Number(parts.minute));
+  return Math.round((asUtc - Math.floor(date.getTime() / 60_000) * 60_000) / 60_000);
+}
+
+/** Converte "AAAA-MM-DDTHH:mm" no fuso informado para o instante UTC; `null` se for inválido. */
+export function zonedDateTimeToUtc(value: string, timeZone: string = DEFAULT_TEMPLATE_TIME_ZONE) {
+  const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})$/.exec(value.trim());
+  if (!match) return null;
+  const [year, month, day, hour, minute] = match.slice(1).map(Number);
+  if (month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || minute > 59) return null;
+  const asUtc = Date.UTC(year, month - 1, day, hour, minute);
+  const check = new Date(asUtc);
+  if (check.getUTCMonth() !== month - 1 || check.getUTCDate() !== day) return null;
+  let instant = asUtc - zonedOffsetMinutes(new Date(asUtc), timeZone) * 60_000;
+  instant = asUtc - zonedOffsetMinutes(new Date(instant), timeZone) * 60_000;
+  return new Date(instant);
+}

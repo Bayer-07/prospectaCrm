@@ -626,3 +626,85 @@ describe('espera do chatbot', () => {
     expect(chatbotWaitSeconds({ seconds: 99_999_999 })).toBe(31_536_000);
   });
 });
+
+describe('retomada automática da IA', () => {
+  const aiGraph = {
+    nodes: [
+      { id: 'trigger', type: 'trigger', data: {} },
+      { id: 'ai-1', type: 'ai_conversation', data: { objective: 'Agendar', maxInteractions: 12 } },
+      { id: 'handoff-1', type: 'handoff', data: {} },
+    ],
+    edges: [
+      { id: 'e1', source: 'trigger', target: 'ai-1' },
+      { id: 'e2', source: 'ai-1', target: 'handoff-1' },
+    ],
+  };
+
+  function setup(aiFollowUp: Record<string, unknown>, replied = false) {
+    const wakeAt = new Date(Date.now() - 1_000);
+    const session = {
+      id: 'session-1', status: 'WAITING', currentNodeId: 'ai-1', lastInboundMessageId: 'inbound-1', wakeAt,
+      context: { aiTurns: 2, aiFollowUp },
+      chatbot: { status: 'PUBLISHED', responseProvider: 'OPENAI' },
+      version: { graph: aiGraph },
+      conversation: { id: 'conversation-1', organizationId: 'organization-1', contactId: 'contact-1', assigneeId: null, status: 'WAITING' },
+    };
+    const db = {
+      chatbotSession: {
+        findUnique: vi.fn().mockImplementation((query) => query.include ? session : { context: session.context }),
+        updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+        update: vi.fn().mockResolvedValue({}),
+      },
+      message: { findFirst: vi.fn().mockResolvedValue(replied ? { id: 'inbound-2' } : null) },
+      conversation: { findUnique: vi.fn().mockResolvedValue({ organizationId: 'organization-1', assigneeId: null }) },
+      conversationEvent: { create: vi.fn().mockResolvedValue({}) },
+      conversationAiGeneration: {
+        updateMany: vi.fn().mockResolvedValue({ count: 0 }),
+        upsert: vi.fn().mockImplementation(async ({ create }) => ({ id: 'generation-follow-up', ...create })),
+      },
+      chatbotStepExecution: { upsert: vi.fn().mockResolvedValue({}) },
+      $transaction: vi.fn(async (operations: Array<Promise<unknown>>) => Promise.all(operations)),
+    };
+    const aiQueue = { add: vi.fn().mockResolvedValue({}) };
+    const processor = new ChatbotProcessor(db as never, { add: vi.fn() } as never, { add: vi.fn() } as never, aiQueue as never);
+    const job = { data: { sessionId: 'session-1', nodeId: 'ai-1', inboundMessageId: 'inbound-1', wakeAt: wakeAt.toISOString() } };
+    return { db, aiQueue, processor, job, wakeAt };
+  }
+
+  it('gera a mensagem de retomada quando o lead não respondeu', async () => {
+    const { db, aiQueue, processor, job, wakeAt } = setup({ kind: 'nudge', at: new Date().toISOString(), since: new Date(Date.now() - 3 * 3_600_000).toISOString() });
+
+    await processor.process(job as never);
+
+    expect(db.chatbotSession.updateMany).toHaveBeenCalledWith({
+      where: { id: 'session-1', status: 'WAITING', currentNodeId: 'ai-1', wakeAt },
+      data: { wakeAt: null },
+    });
+    const upsert = db.conversationAiGeneration.upsert.mock.calls[0][0];
+    expect(upsert.where.deduplicationKey).toBe(`chatbot:session-1:ai-1:inbound-1:follow-up:${wakeAt.toISOString()}`);
+    expect(upsert.create.input).toMatchObject({ reengagement: { kind: 'nudge', wakeAt: wakeAt.toISOString() } });
+    expect(aiQueue.add).toHaveBeenCalledWith('generate', { generationId: 'generation-follow-up' }, expect.any(Object));
+  });
+
+  it('não retoma quando o lead respondeu depois da última mensagem da IA', async () => {
+    const { db, aiQueue, processor, job } = setup({ kind: 'nudge', at: new Date().toISOString(), since: new Date().toISOString() }, true);
+
+    await processor.process(job as never);
+
+    expect(db.conversationAiGeneration.upsert).not.toHaveBeenCalled();
+    expect(aiQueue.add).not.toHaveBeenCalled();
+  });
+
+  it('desiste depois da retomada sem resposta e só registra o evento', async () => {
+    const { db, aiQueue, processor, job } = setup({ kind: 'give_up', at: new Date().toISOString(), since: new Date().toISOString() });
+
+    await processor.process(job as never);
+
+    expect(aiQueue.add).not.toHaveBeenCalled();
+    expect(db.conversationEvent.create).toHaveBeenCalledWith({ data: expect.objectContaining({ type: 'ai_follow_up_gave_up' }) });
+    expect(db.chatbotSession.update).toHaveBeenCalledWith({
+      where: { id: 'session-1' },
+      data: { context: expect.objectContaining({ aiFollowUp: null }) },
+    });
+  });
+});

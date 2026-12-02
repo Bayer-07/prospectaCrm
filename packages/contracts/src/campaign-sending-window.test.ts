@@ -4,7 +4,9 @@ import {
   campaignSendingWindowState,
   effectiveCampaignSendingWindow,
   FULL_DAY_CAMPAIGN_SENDING_WINDOW,
+  nextSendingWindowTime,
   storedCampaignSendingWindow,
+  zonedDateTimeToUtc,
 } from './campaign-sending-window.js';
 
 const businessHours = { start: '08:00', end: '18:00', days: [1, 2, 3, 4, 5] };
@@ -78,5 +80,27 @@ describe('effectiveCampaignSendingWindow', () => {
 
   it('mantém a regra da organização quando não há horário em comum', () => {
     expect(effectiveCampaignSendingWindow(businessHours, { start: '19:00', end: '22:00', days: [1] })).toEqual(businessHours);
+  });
+});
+
+describe('nextSendingWindowTime', () => {
+  it('mantém o horário dentro da janela e adia para a próxima abertura fora dela', () => {
+    const inside = saoPaulo('2026-11-30T10:00:00');
+    expect(nextSendingWindowTime(businessHours, inside)).toEqual(inside);
+    expect(nextSendingWindowTime(businessHours, saoPaulo('2026-12-04T21:00:00'))).toEqual(saoPaulo('2026-12-07T08:00:00'));
+  });
+});
+
+describe('zonedDateTimeToUtc', () => {
+  it('converte horário local do fuso para UTC', () => {
+    expect(zonedDateTimeToUtc('2026-12-07T10:00', 'America/Sao_Paulo')).toEqual(new Date('2026-12-07T13:00:00Z'));
+    expect(zonedDateTimeToUtc('2026-07-01T10:00', 'America/New_York')).toEqual(new Date('2026-07-01T14:00:00Z'));
+    expect(zonedDateTimeToUtc('2026-12-01T10:00', 'America/New_York')).toEqual(new Date('2026-12-01T15:00:00Z'));
+  });
+
+  it('rejeita datas inválidas', () => {
+    expect(zonedDateTimeToUtc('2026-02-30T10:00')).toBeNull();
+    expect(zonedDateTimeToUtc('amanhã às 10h')).toBeNull();
+    expect(zonedDateTimeToUtc('2026-12-07T25:00')).toBeNull();
   });
 });

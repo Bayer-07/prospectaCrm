@@ -5,6 +5,7 @@ import {
   generateInPortuguese,
   isProbablyEnglishText,
   isSilentChatbotReply,
+  nextAiFollowUp,
   aiMaterialsInstructions,
   materialMessageType,
   splitTranscript,
@@ -128,6 +129,7 @@ describe('processamento estruturado da IA', () => {
       organizationAiSettings: { findUnique: vi.fn().mockResolvedValue({ enabled: true, globalInstructions: '' }) },
       aiKnowledgeDocument: { findFirst: vi.fn().mockResolvedValue(null) },
       quickReply: { findMany: vi.fn().mockResolvedValue([]) },
+      organization: { findUnique: vi.fn().mockResolvedValue(null) },
       message: { findMany },
     };
     const ai = { generate: vi.fn().mockResolvedValue({
@@ -159,7 +161,7 @@ describe('processamento estruturado da IA', () => {
     expect(validateChatbotDecision({
       reply: 'Vou entender melhor.', action: 'continue', confidence: 0.82,
       proposal: { name: ' Maria ', email: null, companyName: ' BZS ', unknown: 'ignorar' },
-    })).toEqual({ reply: 'Vou entender melhor.', action: 'continue', confidence: 0.82, proposal: { name: 'Maria', companyName: 'BZS' }, materials: [] });
+    })).toEqual({ reply: 'Vou entender melhor.', action: 'continue', confidence: 0.82, proposal: { name: 'Maria', companyName: 'BZS' }, materials: [], followUp: { mode: 'none', at: null, reason: null } });
   });
 
   it('aguarda e agenda a transcrição antes de resumir um áudio', async () => {
@@ -179,6 +181,7 @@ describe('processamento estruturado da IA', () => {
       organizationAiSettings: { findUnique: vi.fn().mockResolvedValue({ enabled: true }) },
       aiKnowledgeDocument: { findFirst: vi.fn().mockResolvedValue(null) },
       quickReply: { findMany: vi.fn().mockResolvedValue([]) },
+      organization: { findUnique: vi.fn().mockResolvedValue(null) },
       message: { findMany: vi.fn().mockResolvedValue([{ id: 'message-1', direction: 'INBOUND', type: 'audio', text: null, transcriptionText: null, createdAt: new Date(), media: [] }]) },
     };
     const aiQueue = { add: vi.fn().mockResolvedValue({}) };
@@ -233,6 +236,7 @@ describe('processamento estruturado da IA', () => {
       organizationAiSettings: { findUnique: vi.fn().mockResolvedValue({ enabled: true, globalInstructions: '', model: 'gpt-5.6-luna' }) },
       aiKnowledgeDocument: { findFirst: vi.fn().mockResolvedValue(null) },
       quickReply: { findMany: vi.fn().mockResolvedValue([]) },
+      organization: { findUnique: vi.fn().mockResolvedValue(null) },
       message: {
         findFirst: vi.fn().mockResolvedValue({ id: 'audio-1' }),
         findMany: vi.fn().mockResolvedValue([audio]),
@@ -316,6 +320,7 @@ describe('processamento estruturado da IA', () => {
       organizationAiSettings: { findUnique: vi.fn().mockResolvedValue({ enabled: true, globalInstructions: 'Atenda {{nome}} ({{telefone}}) e cumprimente com {{saudacao}}. Hoje é {{dia_semana}}.', model: 'gpt-5.6-luna' }) },
       aiKnowledgeDocument: { findFirst: vi.fn().mockResolvedValue(null) },
       quickReply: { findMany: vi.fn().mockResolvedValue([]) },
+      organization: { findUnique: vi.fn().mockResolvedValue(null) },
       message: { findFirst: vi.fn().mockResolvedValue({ id: 'message-1' }), findMany: vi.fn().mockResolvedValue([inbound]), create: messageCreate },
       chatbotSession: { update: vi.fn().mockResolvedValue({}) },
     };
@@ -377,6 +382,7 @@ describe('processamento estruturado da IA', () => {
       }) },
       aiKnowledgeDocument: { findFirst: vi.fn().mockResolvedValue({ id: 'knowledge-1' }) },
       quickReply: { findMany: vi.fn().mockResolvedValue([]) },
+      organization: { findUnique: vi.fn().mockResolvedValue(null) },
       message: {
         findFirst: vi.fn().mockResolvedValue({ id: 'message-initial' }),
         findMany: vi.fn().mockResolvedValueOnce([currentInbound]).mockResolvedValueOnce([firstInbound]),
@@ -441,6 +447,7 @@ describe('processamento estruturado da IA', () => {
       organizationAiSettings: { findUnique: vi.fn().mockResolvedValue({ enabled: true, globalInstructions: 'Em bots, envie somente [SEM_RESPOSTA].', model: 'gpt-5.6-luna' }) },
       aiKnowledgeDocument: { findFirst: vi.fn().mockResolvedValue(null) },
       quickReply: { findMany: vi.fn().mockResolvedValue([]) },
+      organization: { findUnique: vi.fn().mockResolvedValue(null) },
       message: { findFirst: vi.fn().mockResolvedValue({ id: 'message-1' }), findMany: vi.fn().mockResolvedValue([inbound]), create: vi.fn() },
       conversationEvent: { create: vi.fn().mockResolvedValue({}) },
       chatbotSession: { update: vi.fn().mockResolvedValue({}) },
@@ -511,6 +518,7 @@ describe('processamento estruturado da IA', () => {
       conversation: { findUnique: vi.fn().mockImplementation((query) => query.include || query.select?.contact ? conversation : { assigneeId: null }) },
       organizationAiSettings: { findUnique: vi.fn().mockResolvedValue({ enabled: true, globalInstructions: '', model: 'gpt-5.6-luna' }) },
       aiKnowledgeDocument: { findFirst: vi.fn().mockResolvedValue(null) },
+      organization: { findUnique: vi.fn().mockResolvedValue(null) },
       quickReply: { findMany: vi.fn().mockResolvedValue([
         {
           id: 'qr-pdf', title: 'Apresentação SGA', aiUsage: 'Quando pedirem apresentação ou portfólio', text: 'Segue a nossa carta de apresentação:',
@@ -612,3 +620,126 @@ describe('processamento estruturado da IA', () => {
     expect(aiQueue.add).toHaveBeenCalledWith('generate', { generationId: 'generation-3' }, expect.objectContaining({ jobId: `ai-reconcile-generation-3-${updatedAt.getTime()}`, priority: 3 }));
   });
 });
+
+describe('retomada automática da IA', () => {
+  const fullDay = { start: '00:00', end: '23:59', days: [0, 1, 2, 3, 4, 5, 6] };
+  const businessHours = { start: '09:00', end: '18:00', days: [1, 2, 3, 4, 5] };
+  // Quarta-feira 02/12/2026 às 14:00 em São Paulo.
+  const now = new Date('2026-12-02T14:00:00-03:00');
+  const base = { silent: false, handoff: false, now, timeZone: 'America/Sao_Paulo', window: fullDay, reengagement: null };
+
+  it('cobra uma vez depois de 3h quando a IA espera resposta', () => {
+    expect(nextAiFollowUp({ ...base, decision: { mode: 'nudge', at: null, reason: null } }))
+      .toEqual({ kind: 'nudge', at: '2026-12-02T20:00:00.000Z', since: now.toISOString() });
+  });
+
+  it('desiste depois da cobrança sem resposta', () => {
+    expect(nextAiFollowUp({ ...base, reengagement: 'nudge', decision: { mode: 'nudge', at: null, reason: null } }))
+      .toMatchObject({ kind: 'give_up', at: '2026-12-02T20:00:00.000Z' });
+  });
+
+  it('retoma na data pedida pelo lead, respeitando a janela de envio', () => {
+    expect(nextAiFollowUp({ ...base, decision: { mode: 'scheduled', at: '2026-12-09T10:00', reason: 'pediu semana que vem' } }))
+      .toEqual({ kind: 'scheduled', at: '2026-12-09T13:00:00.000Z', reason: 'pediu semana que vem', since: now.toISOString() });
+    // Sábado fora da janela comercial: vai para segunda às 09h.
+    expect(nextAiFollowUp({ ...base, window: businessHours, decision: { mode: 'scheduled', at: '2026-12-05T10:00', reason: null } }))
+      .toMatchObject({ kind: 'scheduled', at: '2026-12-07T12:00:00.000Z' });
+  });
+
+  it('adia a cobrança que cairia fora da janela de envio', () => {
+    // 14h + 3h = 17h, ainda dentro; 17h + 3h = 20h cai fora e vai para quinta às 09h.
+    const late = new Date('2026-12-02T17:00:00-03:00');
+    expect(nextAiFollowUp({ ...base, now: late, window: businessHours, decision: { mode: 'nudge', at: null, reason: null } }))
+      .toMatchObject({ kind: 'nudge', at: '2026-12-03T12:00:00.000Z' });
+  });
+
+  it('usa a cobrança padrão quando a data pedida é inválida e não agenda quando a conversa terminou', () => {
+    expect(nextAiFollowUp({ ...base, decision: { mode: 'scheduled', at: 'semana que vem', reason: null } })).toMatchObject({ kind: 'nudge' });
+    expect(nextAiFollowUp({ ...base, decision: { mode: 'scheduled', at: '2026-12-01T10:00', reason: null } })).toMatchObject({ kind: 'nudge' });
+    expect(nextAiFollowUp({ ...base, decision: { mode: 'none', at: null, reason: null } })).toBeNull();
+    expect(nextAiFollowUp({ ...base, silent: true, decision: { mode: 'nudge', at: null, reason: null } })).toBeNull();
+    expect(nextAiFollowUp({ ...base, handoff: true, decision: { mode: 'nudge', at: null, reason: null } })).toBeNull();
+  });
+
+  function chatbotSetup(input: Record<string, unknown>, decision: Record<string, unknown>) {
+    vi.stubEnv('AI_ASSISTANT_ENABLED', 'true');
+    const startedAt = new Date('2026-12-02T14:00:00.000Z');
+    const inbound = {
+      id: 'message-1', direction: 'INBOUND', type: 'text', text: 'Agora não dá, me chama semana que vem', transcriptionStatus: null,
+      transcriptionText: null, transcriptionError: null, createdAt: startedAt, media: [],
+    };
+    const generation = {
+      id: 'generation-follow-up', organizationId: 'org-1', conversationId: 'conversation-1', chatbotSessionId: 'session-1',
+      type: 'CHATBOT_REPLY', status: 'PENDING', sourceLastMessageId: 'message-1',
+      input: { nodeId: 'ai-1', nextNodeId: 'handoff-1', turnCount: 2, maxInteractions: 12, minimumConfidence: 65, ...input },
+    };
+    const conversation = {
+      id: 'conversation-1', organizationId: 'org-1', instanceId: 'instance-1', assigneeId: null, teamId: null,
+      contact: { id: 'contact-1', name: 'Maria', phone: '+5545999999999', email: null, jobTitle: null, companies: [] },
+      chatbotSession: { id: 'session-1', startedAt, context: { aiTurns: 1 } },
+    };
+    const db = {
+      conversationAiGeneration: {
+        findUnique: vi.fn().mockImplementation((query) => query.select ? { status: 'RUNNING' } : generation),
+        updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+        update: vi.fn().mockResolvedValue({}),
+      },
+      conversation: { findUnique: vi.fn().mockImplementation((query) => query.include || query.select?.contact ? conversation : { assigneeId: null }) },
+      organization: { findUnique: vi.fn().mockResolvedValue({ timezone: 'America/Sao_Paulo', campaignSendingWindowStart: '00:00', campaignSendingWindowEnd: '23:59', campaignSendingDays: [0, 1, 2, 3, 4, 5, 6] }) },
+      organizationAiSettings: { findUnique: vi.fn().mockResolvedValue({ enabled: true, globalInstructions: '', model: 'gpt-5.6-luna' }) },
+      aiKnowledgeDocument: { findFirst: vi.fn().mockResolvedValue(null) },
+      quickReply: { findMany: vi.fn().mockResolvedValue([]) },
+      message: { findFirst: vi.fn().mockResolvedValue({ id: 'message-1' }), findMany: vi.fn().mockResolvedValue([inbound]), create: vi.fn().mockResolvedValue({}) },
+      conversationEvent: { create: vi.fn().mockResolvedValue({}) },
+      chatbotSession: { update: vi.fn().mockResolvedValue({}) },
+    };
+    const ai = { generate: vi.fn().mockResolvedValue({ data: { action: 'continue', confidence: 0.9, proposal: null, materials: [], ...decision }, model: 'gpt-5.6-luna', metrics: {}, sources: [] }) };
+    const processor = new AiGenerationProcessor(db as never, { add: vi.fn() } as never, { add: vi.fn().mockResolvedValue({}) } as never, { add: vi.fn() } as never, { add: vi.fn() } as never, ai as never);
+    return { db, ai, processor };
+  }
+
+  it('agenda a retomada pedida pelo lead na sessão e registra no ticket', async () => {
+    const { db, ai, processor } = chatbotSetup({}, {
+      reply: 'Claro! Te chamo na semana que vem então',
+      followUp: { mode: 'scheduled', at: '2099-12-09T10:00', reason: 'pediu semana que vem' },
+    });
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2099-12-02T14:00:00-03:00'));
+    try {
+      await processor.process({ data: { generationId: 'generation-follow-up' } } as never);
+    } finally {
+      vi.useRealTimers();
+    }
+
+    expect(ai.generate.mock.calls[0][0].system).toContain('Data e hora atuais: quarta-feira, 02/12/2099');
+    expect(db.chatbotSession.update).toHaveBeenCalledWith({
+      where: { id: 'session-1' },
+      data: expect.objectContaining({
+        status: 'WAITING',
+        wakeAt: new Date('2099-12-09T13:00:00.000Z'),
+        context: expect.objectContaining({ aiTurns: 2, aiFollowUp: expect.objectContaining({ kind: 'scheduled', reason: 'pediu semana que vem' }) }),
+      }),
+    });
+    expect(db.conversationEvent.create).toHaveBeenCalledWith({ data: expect.objectContaining({
+      type: 'ai_follow_up_scheduled',
+      text: 'IA vai retomar a conversa em 09/12/2099, 10:00 (pediu semana que vem)',
+    }) });
+  });
+
+  it('na cobrança, explica a situação para a IA e agenda a desistência', async () => {
+    const { db, ai, processor } = chatbotSetup({ reengagement: { kind: 'nudge', wakeAt: '2026-12-02T17:00:00.000Z' } }, {
+      reply: 'Oi! Conseguiu ver minha mensagem?',
+      followUp: { mode: 'none', at: null, reason: null },
+    });
+
+    await processor.process({ data: { generationId: 'generation-follow-up' } } as never);
+
+    expect(ai.generate.mock.calls[0][0].system).toContain('o cliente não respondeu a sua última mensagem há mais de 3 horas');
+    expect(db.message.create).toHaveBeenCalledWith({ data: expect.objectContaining({ text: 'Oi! Conseguiu ver minha mensagem?' }) });
+    expect(db.chatbotSession.update).toHaveBeenCalledWith({
+      where: { id: 'session-1' },
+      data: expect.objectContaining({ context: expect.objectContaining({ aiFollowUp: expect.objectContaining({ kind: 'give_up' }) }) }),
+    });
+  });
+});
+

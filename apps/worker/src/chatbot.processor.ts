@@ -28,7 +28,7 @@ const DEFAULT_AUDIO_TRANSCRIPTION_WAIT_MS = 15 * 60_000;
 const DEFAULT_AI_REPLY_DELAY_MIN_SECONDS = 35;
 const DEFAULT_AI_REPLY_DELAY_MAX_SECONDS = 40;
 const AI_REPLY_DELAY_LIMIT_SECONDS = 300;
-const RESERVED_SESSION_VARIABLES = new Set(['saudacao', 'dia_semana', 'nome', 'telefone', 'email', 'empresa', 'cargo', 'mensagem', '__proto__', 'constructor', 'prototype']);
+const RESERVED_SESSION_VARIABLES = new Set(['saudacao', 'dia_semana', 'data_atual', 'nome', 'telefone', 'email', 'empresa', 'cargo', 'mensagem', '__proto__', 'constructor', 'prototype']);
 
 function normalizedAiReplyDelaySeconds(value: number, fallback: number) {
   const seconds = Number.isFinite(value) ? Math.floor(value) : fallback;
@@ -314,6 +314,8 @@ export class ChatbotProcessor {
     }
 
     const graph = session.version.graph as unknown as Graph;
+    const waitingNode = graph.nodes.find((node) => node.id === data.nodeId);
+    if (waitingNode?.type === 'ai_conversation') return this.resumeAiFollowUp(session, graph, waitingNode, data, expectedWakeAt);
     const nextNodeId = this.next(graph, data.nodeId)?.target || null;
     if (!nextNodeId) {
       await this.complete(session.id, session.conversation.id, 'Fluxo finalizado após a espera');
@@ -660,11 +662,57 @@ export class ChatbotProcessor {
     return { nextNodeId, shouldStop: false };
   }
 
+  /**
+   * Retomada da IA agendada na sessão (`context.aiFollowUp`): sem resposta do cliente, gera a
+   * mensagem de retomada; na etapa `give_up`, apenas registra que a IA desistiu.
+   */
+  private async resumeAiFollowUp(
+    session: { id: string; context: Prisma.JsonValue; conversation: { id: string; organizationId: string } },
+    graph: Graph,
+    node: Node,
+    data: ChatbotDelayJob,
+    expectedWakeAt: Date,
+  ) {
+    const context = (session.context || {}) as Record<string, unknown>;
+    const followUp = (context.aiFollowUp || null) as { kind?: string; since?: string; reason?: string } | null;
+    const claimed = await this.db.chatbotSession.updateMany({
+      where: { id: session.id, status: 'WAITING', currentNodeId: data.nodeId, wakeAt: expectedWakeAt },
+      data: { wakeAt: null },
+    });
+    if (!claimed.count || !followUp?.kind) return;
+    const since = followUp.since ? new Date(followUp.since) : expectedWakeAt;
+    const replied = await this.db.message.findFirst({
+      where: { conversationId: session.conversation.id, direction: 'INBOUND', createdAt: { gt: since } },
+      select: { id: true },
+    });
+    if (replied) return;
+    if (followUp.kind === 'give_up') {
+      await this.db.$transaction([
+        this.db.chatbotSession.update({ where: { id: session.id }, data: { context: { ...context, aiFollowUp: null } as Prisma.InputJsonValue } }),
+        this.db.conversationEvent.create({ data: {
+          organizationId: session.conversation.organizationId,
+          conversationId: session.conversation.id,
+          type: 'ai_follow_up_gave_up',
+          text: 'IA encerrou a retomada: o lead não respondeu',
+        } }),
+      ]);
+      return { organizationId: session.conversation.organizationId, event: 'inbox.updated' as const, payload: { conversationId: session.conversation.id } };
+    }
+    if (followUp.kind !== 'nudge' && followUp.kind !== 'scheduled') return;
+    await this.scheduleAi(graph, { id: session.id, conversationId: session.conversation.id }, node, data.inboundMessageId, {
+      kind: followUp.kind,
+      reason: followUp.reason,
+      wakeAt: expectedWakeAt.toISOString(),
+    });
+    return { organizationId: session.conversation.organizationId, event: 'inbox.updated' as const, payload: { conversationId: session.conversation.id } };
+  }
+
   private async scheduleAi(
     graph: Graph,
     session: { id: string; conversationId: string },
     node: Node,
     inboundMessageId: string,
+    reengagement?: { kind: 'nudge' | 'scheduled'; reason?: string; wakeAt: string },
   ): Promise<NodeExecution> {
     if (!this.aiQueue) throw new Error('Fila de IA não configurada no worker');
     const [conversation, storedSession] = await Promise.all([
@@ -680,7 +728,7 @@ export class ChatbotProcessor {
     const responseDelayMaxSeconds = Math.max(responseDelayMinSeconds, normalizedAiReplyDelaySeconds(Number(node.data?.responseDelayMaxSeconds), DEFAULT_AI_REPLY_DELAY_MAX_SECONDS));
     const responseDelayMs = chatbotAiReplyDelayMs(Math.random(), responseDelayMinSeconds, responseDelayMaxSeconds);
     const responseNotBefore = new Date(Date.now() + responseDelayMs).toISOString();
-    const deduplicationKey = `chatbot:${session.id}:${node.id}:${inboundMessageId}`;
+    const deduplicationKey = `chatbot:${session.id}:${node.id}:${inboundMessageId}${reengagement ? `:follow-up:${reengagement.wakeAt}` : ''}`;
     await this.db.conversationAiGeneration.updateMany({
       where: {
         conversationId: session.conversationId,
@@ -713,6 +761,7 @@ export class ChatbotProcessor {
           responseDelayMaxSeconds,
           fallbackMessage: textValue(node.data?.fallbackMessage),
           responseNotBefore,
+          ...(reengagement ? { reengagement } : {}),
         },
       },
       update: {},
