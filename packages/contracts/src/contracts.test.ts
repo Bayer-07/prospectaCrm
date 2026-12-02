@@ -102,6 +102,16 @@ describe('contratos', () => {
     })).toEqual([{ name: 'José Inácio', phone: '+5537991911020' }]);
   });
 
+  it('extrai contato cujo vCard usa propriedades agrupadas (item1.TEL)', () => {
+    const vcard = 'BEGIN:VCARD\nVERSION:3.0\nN:Silva;Empresa;;;\nitem3.FN:*Empresa Exemplo\n'
+      + 'item1.TEL;waid=5511987654321:+55 11 98765-4321\nitem1.X-ABLabel:Celular\n'
+      + 'item2.EMAIL;type=INTERNET:contato@example.com\nEND:VCARD';
+    expect(extractSharedWhatsappContacts({ message: { contactMessage: { displayName: '*Empresa Exemplo', vcard } } }))
+      .toEqual([{ name: '*Empresa Exemplo', phone: '+5511987654321' }]);
+    expect(extractSharedWhatsappContacts({ message: { contactMessage: { vcard } } }))
+      .toEqual([{ name: '*Empresa Exemplo', phone: '+5511987654321' }]);
+  });
+
   it('extrai e elimina duplicatas de vários contatos compartilhados', () => {
     expect(extractSharedWhatsappContacts({
       data: {
