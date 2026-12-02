@@ -406,7 +406,12 @@ export class ChatbotProcessor {
     const session = input.existing;
     if (session?.lastInboundMessageId === input.inboundMessageId) return null;
     if (session?.status && ['HANDED_OFF', 'STOPPED'].includes(session.status)) return null;
-    if (session?.status === 'WAITING' && session.wakeAt) return null;
+    // A pausa do bloco "Aguardar" ignora mensagens; no bloco de IA, o `wakeAt` é só a retomada
+    // agendada e a resposta do cliente deve seguir o atendimento (cancelando a retomada).
+    const waitingNodeType = session?.currentNodeId
+      ? input.graph.nodes.find((node) => node.id === session.currentNodeId)?.type
+      : undefined;
+    if (session?.status === 'WAITING' && session.wakeAt && waitingNodeType !== 'ai_conversation') return null;
     const startsNew = session?.chatbotId !== input.chatbotId
       || session?.versionId !== input.versionId
       || ['COMPLETED', 'FAILED'].includes(session?.status);

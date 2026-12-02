@@ -695,6 +695,40 @@ describe('retomada automática da IA', () => {
     expect(aiQueue.add).not.toHaveBeenCalled();
   });
 
+  it('responde ao lead que escreve antes da retomada agendada, cancelando a retomada', async () => {
+    const waiting = {
+      id: 'session-1', chatbotId: 'chatbot-1', versionId: 'version-1', status: 'WAITING', currentNodeId: 'ai-1',
+      lastInboundMessageId: 'inbound-old', wakeAt: new Date(Date.now() + 3 * 3_600_000), context: { aiTurns: 1, aiFollowUp: { kind: 'nudge' } },
+    };
+    const sessionUpdate = vi.fn().mockImplementation(async ({ data }) => ({ ...waiting, ...data }));
+    const db = {
+      message: { findUnique: vi.fn().mockResolvedValue(inboundMessage(waiting)) },
+      chatbot: { findFirst: vi.fn().mockResolvedValue({ id: 'chatbot-1', publishedVersion: 1, responseProvider: 'OPENAI' }) },
+      chatbotVersion: { findUnique: vi.fn().mockResolvedValue({ id: 'version-1', graph: aiGraph }) },
+      chatbotSession: {
+        update: sessionUpdate,
+        upsert: vi.fn(),
+        findUnique: vi.fn().mockResolvedValue({ context: waiting.context }),
+      },
+      conversation: { findUnique: vi.fn().mockResolvedValue({ organizationId: 'organization-1', assigneeId: null }) },
+      conversationAiGeneration: {
+        updateMany: vi.fn().mockResolvedValue({ count: 0 }),
+        upsert: vi.fn().mockImplementation(async ({ create }) => ({ id: 'generation-reply', ...create })),
+      },
+      chatbotStepExecution: { upsert: vi.fn().mockResolvedValue({}) },
+      $transaction: vi.fn(async (operations: Array<Promise<unknown>>) => Promise.all(operations)),
+    };
+    const aiQueue = { add: vi.fn().mockResolvedValue({}) };
+    const processor = new ChatbotProcessor(db as never, { add: vi.fn() } as never, { add: vi.fn() } as never, aiQueue as never);
+
+    await processor.process({ data: { messageId: 'inbound-1' } } as never);
+
+    expect(sessionUpdate).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ status: 'ACTIVE', currentNodeId: 'ai-1', lastInboundMessageId: 'inbound-1', wakeAt: null }),
+    }));
+    expect(aiQueue.add).toHaveBeenCalledWith('generate', { generationId: 'generation-reply' }, expect.any(Object));
+  });
+
   it('desiste depois da retomada sem resposta e só registra o evento', async () => {
     const { db, aiQueue, processor, job } = setup({ kind: 'give_up', at: new Date().toISOString(), since: new Date().toISOString() });
 
