@@ -1,6 +1,7 @@
 import { BadRequestException, ForbiddenException, Inject, Injectable, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { Prisma, type AiGenerationType, type AiSummaryScope, type ConversationAiGeneration } from '@prisma/client';
 import type { Queue } from 'bullmq';
+import { AI_GLOBAL_INSTRUCTIONS_MAX_LENGTH } from '@prospecta/contracts';
 import { createHash, randomUUID } from 'node:crypto';
 import type { AuthContext } from '../auth/types.js';
 import { encryptSecret } from '../common/encryption.js';
@@ -118,7 +119,9 @@ export class AiService {
       throw new BadRequestException('A mensagem de indisponibilidade deve ter entre 5 e 1.000 caracteres');
     }
     const globalInstructions = input.globalInstructions?.trim();
-    if (globalInstructions && globalInstructions.length > 10_000) throw new BadRequestException('As instruções podem ter no máximo 10.000 caracteres');
+    if (globalInstructions && globalInstructions.length > AI_GLOBAL_INSTRUCTIONS_MAX_LENGTH) {
+      throw new BadRequestException(`As instruções podem ter no máximo ${AI_GLOBAL_INSTRUCTIONS_MAX_LENGTH.toLocaleString('pt-BR')} caracteres`);
+    }
     const apiKey = input.apiKey?.trim();
     if (apiKey && (apiKey.length < 20 || apiKey.length > 512)) throw new BadRequestException('A chave da OpenAI deve ter entre 20 e 512 caracteres');
     if (apiKey && !(process.env.ENCRYPTION_KEY || process.env.SESSION_SECRET)) {

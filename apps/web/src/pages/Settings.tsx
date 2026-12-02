@@ -5,6 +5,7 @@ import { AlertTriangle, BookOpen, CalendarClock, Check, Copy, ExternalLink, File
 import { AiIcon, McpIcon, PeopleIcon } from '../icons';
 import { api, dateTime, formatPhone, type Envelope } from '../lib/api';
 import { Button, Empty, Field, Modal, PageLoading, SelectField, Status } from '../components/ui';
+import { AI_GLOBAL_INSTRUCTIONS_MAX_LENGTH } from '@prospecta/contracts';
 import { useAuth } from '../App';
 import { toast } from '../lib/toast';
 import { UserAvatar } from '../components/UserAvatar';
@@ -221,7 +222,7 @@ function AiSettings() {
       </div>
     </section>
     <AiKnowledgeBase enabled={current.enabled} apiKeyConfigured={settings.data!.data.apiKeyConfigured && !current.removeApiKey} />
-    <label className="field ai-textarea-field"><span>Instruções gerais da BZS</span><textarea rows={8} maxLength={10_000} value={current.globalInstructions} onChange={(event) => update({ globalInstructions: event.target.value })} placeholder="Tom de voz, produtos, limites comerciais e informações que a IA deve respeitar." /><small>Variáveis {'{{dia_semana}}'}, {'{{nome}}'}, {'{{telefone}}'}, {'{{email}}'}, {'{{empresa}}'}, {'{{cargo}}'} e {'{{mensagem}}'} são preenchidas com os dados de cada atendimento. {current.globalInstructions.length.toLocaleString('pt-BR')} / 10.000 caracteres</small></label>
+    <label className="field ai-textarea-field"><span>Instruções gerais da BZS</span><textarea rows={8} maxLength={AI_GLOBAL_INSTRUCTIONS_MAX_LENGTH} value={current.globalInstructions} onChange={(event) => update({ globalInstructions: event.target.value })} placeholder="Tom de voz, produtos, limites comerciais e informações que a IA deve respeitar." /><small>Variáveis {'{{dia_semana}}'}, {'{{nome}}'}, {'{{telefone}}'}, {'{{email}}'}, {'{{empresa}}'}, {'{{cargo}}'} e {'{{mensagem}}'} são preenchidas com os dados de cada atendimento. {current.globalInstructions.length.toLocaleString('pt-BR')} / {AI_GLOBAL_INSTRUCTIONS_MAX_LENGTH.toLocaleString('pt-BR')} caracteres</small></label>
     <label className="field ai-textarea-field"><span>Mensagem de indisponibilidade</span><textarea rows={3} maxLength={1_000} value={current.fallbackMessage} onChange={(event) => update({ fallbackMessage: event.target.value })} /><small>Enviada antes da transferência quando o pré-atendimento não puder continuar.</small></label>
     {testGenerationId && currentTest && <div className={`ai-test-result ${currentTest.status.toLowerCase()}`}><AiIcon size={16} /><span>{testMessage}</span></div>}
     <div className="ai-settings-actions"><Button variant="secondary" onClick={() => test.mutate()} loading={test.isPending || Boolean(testGenerationId && !['COMPLETED', 'FAILED', 'CANCELLED'].includes(testResult.data?.data.status || ''))} disabled={!settings.data!.data.enabled || !runtime.available || Boolean(form)} title={form ? 'Salve as alterações antes de testar' : undefined}><Play size={16} />Testar geração</Button><Button onClick={() => save.mutate()} loading={save.isPending}>Salvar configurações</Button></div>
