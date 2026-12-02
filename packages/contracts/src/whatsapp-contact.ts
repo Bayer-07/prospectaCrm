@@ -38,9 +38,19 @@ function sharedContactMessageContent(input: unknown) {
   return message && typeof message === 'object' ? message as Record<string, any> : {};
 }
 
+/**
+ * Unfolds the vCard and drops property groups (`item1.TEL;…` → `TEL;…`),
+ * which WhatsApp uses for labeled phones and e-mails.
+ */
+function vcardLines(vcard: string) {
+  return vcard
+    .replace(/\r?\n[ \t]/g, '')
+    .split(/\r?\n/)
+    .map((line) => line.replace(/^[A-Za-z0-9-]+\.(?=[A-Za-z])/, ''));
+}
+
 function vcardField(vcard: string, field: string) {
-  const unfolded = vcard.replace(/\r?\n[ \t]/g, '');
-  const line = unfolded.split(/\r?\n/).find((item) => item.toLocaleUpperCase('en-US').startsWith(`${field}:`));
+  const line = vcardLines(vcard).find((item) => item.toLocaleUpperCase('en-US').startsWith(`${field}:`));
   if (!line) return '';
   return line.slice(line.indexOf(':') + 1)
     .replace(/\\n/gi, ' ')
@@ -49,8 +59,7 @@ function vcardField(vcard: string, field: string) {
 }
 
 function vcardPhone(vcard: string) {
-  const unfolded = vcard.replace(/\r?\n[ \t]/g, '');
-  const telephone = unfolded.split(/\r?\n/).find((line) => /^TEL[;:]/i.test(line));
+  const telephone = vcardLines(vcard).find((line) => /^TEL[;:]/i.test(line));
   if (!telephone) return null;
   const separator = telephone.indexOf(':');
   const metadata = separator >= 0 ? telephone.slice(0, separator) : telephone;
