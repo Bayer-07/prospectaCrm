@@ -255,12 +255,17 @@ export function validateChatbotDecision(value: unknown): ChatbotDecision {
   return { reply: messages.join('\n'), messages, action: data.action, confidence: data.confidence, proposal, materials, followUp };
 }
 
+/** Remove o ponto final, como no WhatsApp; mantém reticências, "?" e "!". */
+export function withoutTrailingPeriod(text: string) {
+  return text.trim().replace(/(?<!\.)\.$/u, '').trim();
+}
+
 /** Lê as mensagens da decisão; aceita o formato antigo com `reply` único. */
 export function chatbotReplyMessages(data: Record<string, unknown>) {
   const raw = Array.isArray(data.messages) ? data.messages : [data.reply];
   return raw
     .filter((item): item is string => typeof item === 'string')
-    .map((item) => item.trim())
+    .map(withoutTrailingPeriod)
     .filter(Boolean)
     .slice(0, MAX_REPLY_MESSAGES);
 }
