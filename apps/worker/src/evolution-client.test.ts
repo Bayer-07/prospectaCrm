@@ -62,12 +62,36 @@ describe('contrato de envio Evolution', () => {
     expect(requests[0]).toMatchObject({ url: '/message/sendText/comercial', apiKey: 'test-key', body: { number: '5511999999999', text: 'Olá', linkPreview: true } });
   });
 
-  it('mostra "digitando…" pelo tempo pedido antes do texto, com limite de 10 s', async () => {
+  it('fica online só enquanto mostra "digitando…" antes do texto, com limite de 10 s', async () => {
+    const before = requests.length;
     await new EvolutionClient().send('comercial', { number: '+5511999999999', type: 'text', text: 'Saquei!', typingDelayMs: 2_400 });
-    expect(requests.at(-1)).toMatchObject({ url: '/message/sendText/comercial', body: { text: 'Saquei!', delay: 2_400 } });
+    expect(requests.slice(before)).toMatchObject([
+      { url: '/instance/setPresence/comercial', body: { presence: 'available' } },
+      { url: '/message/sendText/comercial', body: { text: 'Saquei!', delay: 2_400 } },
+      { url: '/instance/setPresence/comercial', body: { presence: 'unavailable' } },
+    ]);
     await new EvolutionClient().send('comercial', { number: '+5511999999999', type: 'text', text: 'Longa', typingDelayMs: 60_000 });
-    expect(requests.at(-1)).toMatchObject({ body: { delay: 10_000 } });
-    requests.splice(-2);
+    expect(requests.at(-2)).toMatchObject({ body: { delay: 10_000 } });
+    requests.splice(before);
+  });
+
+  it('mantém online até a última mensagem com digitação terminar quando há envios simultâneos', async () => {
+    const before = requests.length;
+    const client = new EvolutionClient();
+    await Promise.all([
+      client.send('comercial', { number: '+5511999999999', type: 'text', text: 'Primeira', typingDelayMs: 1_500 }),
+      client.send('comercial', { number: '+5511888888888', type: 'text', text: 'Segunda', typingDelayMs: 1_500 }),
+    ]);
+    const presences = requests.slice(before).filter((request) => request.url.includes('setPresence')).map((request) => request.body.presence);
+    expect(presences).toEqual(['available', 'unavailable']);
+    requests.splice(before);
+  });
+
+  it('não muda a presença em envios sem digitação', async () => {
+    const before = requests.length;
+    await new EvolutionClient().send('comercial', { number: '+5511999999999', type: 'text', text: 'Sem pausa' });
+    expect(requests.slice(before).map((request) => request.url)).toEqual(['/message/sendText/comercial']);
+    requests.splice(before);
   });
 
   it('solicita a prévia rica ao enviar uma URL', async () => {

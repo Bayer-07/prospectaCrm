@@ -11,6 +11,13 @@ export type EvolutionSendInput = {
   quoted?: { key: Record<string, unknown>; message: Record<string, unknown> };
 };
 
+/**
+ * O WhatsApp só mostra "digitando…" de quem está online. Sem o "sempre online" da Evolution, a
+ * instância fica online apenas enquanto há mensagens com digitação em andamento (por instância,
+ * neste processo) e volta a offline em seguida, para não silenciar as notificações do celular.
+ */
+const typingSessions = new Map<string, number>();
+
 export class EvolutionClient {
   private readonly baseUrl = (process.env.EVOLUTION_API_URL || 'http://localhost:8080').replace(/\/$/, '');
   private readonly apiKey = process.env.EVOLUTION_API_KEY || '';
@@ -23,6 +30,46 @@ export class EvolutionClient {
     const isAudio = input.type === 'audio' && Boolean(input.mediaUrl || input.mediaBase64);
     const path = this.messagePath(instance, isText, isAudio);
     const body = await this.messageBody(number, input, isText, isAudio);
+    const typing = isText && this.typingDelay(input.typingDelayMs) > 0;
+    if (!typing) return this.post(path, body);
+    await this.startTyping(instance);
+    try {
+      return await this.post(path, body);
+    } finally {
+      await this.stopTyping(instance);
+    }
+  }
+
+  private async startTyping(instance: string) {
+    const active = typingSessions.get(instance) || 0;
+    typingSessions.set(instance, active + 1);
+    if (!active) await this.setPresence(instance, 'available');
+  }
+
+  private async stopTyping(instance: string) {
+    const remaining = (typingSessions.get(instance) || 1) - 1;
+    if (remaining > 0) {
+      typingSessions.set(instance, remaining);
+      return;
+    }
+    typingSessions.delete(instance);
+    await this.setPresence(instance, 'unavailable');
+  }
+
+  /** Presença global da instância; falhas não impedem o envio da mensagem. */
+  private async setPresence(instance: string, presence: 'available' | 'unavailable') {
+    try {
+      const response = await fetch(`${this.baseUrl}/instance/setPresence/${encodeURIComponent(instance)}`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json', apikey: this.apiKey }, body: JSON.stringify({ presence }),
+        signal: AbortSignal.timeout(5_000),
+      });
+      if (!response.ok) console.warn(`Evolution setPresence ${presence} falhou (${response.status}) na instância ${instance}`);
+    } catch (error) {
+      console.warn(`Evolution setPresence ${presence} falhou na instância ${instance}:`, error instanceof Error ? error.message : error);
+    }
+  }
+
+  private async post(path: string, body: Record<string, unknown>) {
     const response = await fetch(`${this.baseUrl}${path}`, {
       method: 'POST', headers: { 'Content-Type': 'application/json', apikey: this.apiKey }, body: JSON.stringify(body),
       signal: AbortSignal.timeout(30_000),
