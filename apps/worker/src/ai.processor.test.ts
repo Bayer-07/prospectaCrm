@@ -7,6 +7,7 @@ import {
   isSilentChatbotReply,
   typingDelayMs,
   chatbotReplyMessages,
+  withoutTrailingPeriod,
   nextAiFollowUp,
   aiMaterialsInstructions,
   materialMessageType,
@@ -163,7 +164,7 @@ describe('processamento estruturado da IA', () => {
     expect(validateChatbotDecision({
       reply: 'Vou entender melhor.', action: 'continue', confidence: 0.82,
       proposal: { name: ' Maria ', email: null, companyName: ' BZS ', unknown: 'ignorar' },
-    })).toEqual({ reply: 'Vou entender melhor.', messages: ['Vou entender melhor.'], action: 'continue', confidence: 0.82, proposal: { name: 'Maria', companyName: 'BZS' }, materials: [], followUp: { mode: 'none', at: null, reason: null } });
+    })).toEqual({ reply: 'Vou entender melhor', messages: ['Vou entender melhor'], action: 'continue', confidence: 0.82, proposal: { name: 'Maria', companyName: 'BZS' }, materials: [], followUp: { mode: 'none', at: null, reason: null } });
   });
 
   it('aguarda e agenda a transcrição antes de resumir um áudio', async () => {
@@ -816,6 +817,18 @@ describe('várias mensagens por resposta', () => {
     const third = second + typingDelayMs(messages[1]) + 1_500;
     const afterReply = third + typingDelayMs(messages[2]) + 1_500;
     expect(delays).toEqual([0, second, third, afterReply + 4_000]);
+  });
+});
+
+describe('pontuação das mensagens da IA', () => {
+  it('remove o ponto final e preserva reticências, interrogação e exclamação', () => {
+    expect(withoutTrailingPeriod('Obrigada pelo retorno.')).toBe('Obrigada pelo retorno');
+    expect(withoutTrailingPeriod('O SGA calcula o consumo. As contas saem direto. ')).toBe('O SGA calcula o consumo. As contas saem direto');
+    expect(withoutTrailingPeriod('Deixa eu ver...')).toBe('Deixa eu ver...');
+    expect(withoutTrailingPeriod('Podemos marcar?')).toBe('Podemos marcar?');
+    expect(withoutTrailingPeriod('Que bacana!')).toBe('Que bacana!');
+    expect(chatbotReplyMessages({ messages: ['Saquei.', 'Hoje vocês usam planilha?'] })).toEqual(['Saquei', 'Hoje vocês usam planilha?']);
+    expect(chatbotReplyMessages({ messages: ['.'] })).toEqual([]);
   });
 });
 
