@@ -15,6 +15,19 @@ describe('validação do mapa do chatbot', () => {
     }, true)).not.toThrow();
   });
 
+  it('aceita instruções específicas do bloco de IA até 20.000 caracteres', () => {
+    const graph = (instructions: string) => ({
+      nodes: [
+        { id: 'start', type: 'trigger' },
+        { id: 'ai', type: 'ai_conversation', data: { objective: 'Qualificar', instructions, maxInteractions: 6, minimumConfidence: 65 } },
+        { id: 'handoff', type: 'handoff' },
+      ],
+      edges: [{ source: 'start', target: 'ai' }, { source: 'ai', target: 'handoff' }],
+    });
+    expect(() => service.validateShape(graph('a'.repeat(20_000)), true)).not.toThrow();
+    expect(() => service.validateShape(graph('a'.repeat(20_001)), true)).toThrow('O campo instruções específicas do bloco');
+  });
+
   it('aceita Atendimento por IA, Atribuir fila e Transferir em sequência', () => {
     expect(() => service.validateShape({
       nodes: [

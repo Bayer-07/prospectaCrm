@@ -57,8 +57,15 @@ export type {
   UserInviteEmailJob,
 } from './email-templates.js';
 
-/** Tamanho máximo das instruções gerais da IA definidas pela organização. */
-export const AI_GLOBAL_INSTRUCTIONS_MAX_LENGTH = 30_000;
+/**
+ * Instruções gerais da IA: entram em todo uso da IA (pré-atendimento, resumos e sugestões),
+ * então ficam enxutas. O roteiro de cada atendimento vai nas instruções do bloco de IA.
+ */
+export const AI_GLOBAL_INSTRUCTIONS_MAX_LENGTH = 10_000;
+/** Limites dos campos do bloco de IA do chatbot. */
+export const AI_BLOCK_OBJECTIVE_MAX_LENGTH = 2_000;
+export const AI_BLOCK_INSTRUCTIONS_MAX_LENGTH = 20_000;
+export const AI_BLOCK_TRANSFER_CRITERIA_MAX_LENGTH = 3_000;
 
 export const dataScopes = ['all', 'team', 'own'] as const;
 export type DataScope = (typeof dataScopes)[number];

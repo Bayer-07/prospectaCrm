@@ -196,16 +196,16 @@ describe('serviço de IA', () => {
     expect(result).not.toHaveProperty('openAiApiKeyEncrypted');
   });
 
-  it('aceita instruções gerais de até 30.000 caracteres e rejeita acima disso', async () => {
+  it('aceita instruções gerais de até 10.000 caracteres e rejeita acima disso', async () => {
     const upsert = vi.fn().mockResolvedValue({});
     const db = { organizationAiSettings: { findUnique: vi.fn().mockResolvedValue(null), upsert } };
     const service = new AiService(db as never, {} as never, {} as never, {} as never);
 
-    await expect(service.updateSettings(admin, { globalInstructions: 'a'.repeat(30_001) })).rejects.toThrow('no máximo 30.000 caracteres');
+    await expect(service.updateSettings(admin, { globalInstructions: 'a'.repeat(10_001) })).rejects.toThrow('no máximo 10.000 caracteres');
     expect(upsert).not.toHaveBeenCalled();
 
-    await service.updateSettings(admin, { globalInstructions: 'a'.repeat(30_000) });
-    expect(upsert.mock.calls[0][0].update.globalInstructions).toHaveLength(30_000);
+    await service.updateSettings(admin, { globalInstructions: 'a'.repeat(10_000) });
+    expect(upsert.mock.calls[0][0].update.globalInstructions).toHaveLength(10_000);
   });
 
   it('rejeita um modelo que não esteja na lista curada', async () => {
