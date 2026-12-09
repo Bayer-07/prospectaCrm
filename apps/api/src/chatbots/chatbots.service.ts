@@ -1,6 +1,11 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
-import { chatbotNodeTypes } from '@prospecta/contracts';
+import {
+  AI_BLOCK_INSTRUCTIONS_MAX_LENGTH,
+  AI_BLOCK_OBJECTIVE_MAX_LENGTH,
+  AI_BLOCK_TRANSFER_CRITERIA_MAX_LENGTH,
+  chatbotNodeTypes,
+} from '@prospecta/contracts';
 import { normalizePublicHttpUrl } from '@prospecta/contracts/public-http-url';
 import { authTeamIds, permissionScope } from '../auth/data-scope.js';
 import type { AuthContext } from '../auth/types.js';
@@ -140,8 +145,15 @@ function validateNodeText(node: ChatbotNode) {
     const responseDelayMinSeconds = Number(node.data?.responseDelayMinSeconds ?? DEFAULT_AI_REPLY_DELAY_MIN_SECONDS);
     const responseDelayMaxSeconds = Number(node.data?.responseDelayMaxSeconds ?? DEFAULT_AI_REPLY_DELAY_MAX_SECONDS);
     if (!objective) throw new BadRequestException(`Preencha o objetivo do bloco ${nodeLabel(node)}`);
-    if (objective.length > 2_000 || instructions.length > 5_000 || transferCriteria.length > 3_000 || fallbackMessage.length > 1_000) {
-      throw new BadRequestException(`As instruções do bloco ${nodeLabel(node)} ultrapassam o limite permitido`);
+    const limits = [
+      ['objetivo', objective.length, AI_BLOCK_OBJECTIVE_MAX_LENGTH],
+      ['instruções específicas', instructions.length, AI_BLOCK_INSTRUCTIONS_MAX_LENGTH],
+      ['critérios de transferência', transferCriteria.length, AI_BLOCK_TRANSFER_CRITERIA_MAX_LENGTH],
+      ['mensagem de indisponibilidade', fallbackMessage.length, 1_000],
+    ] as const;
+    const exceeded = limits.find(([, length, maximum]) => length > maximum);
+    if (exceeded) {
+      throw new BadRequestException(`O campo ${exceeded[0]} do bloco ${nodeLabel(node)} pode ter no máximo ${exceeded[2].toLocaleString('pt-BR')} caracteres`);
     }
     if (!Number.isInteger(maxInteractions) || maxInteractions < 1 || maxInteractions > 20) {
       throw new BadRequestException(`O limite de interações do bloco ${nodeLabel(node)} deve ficar entre 1 e 20`);
