@@ -252,10 +252,77 @@ describe('exclusão de chatbot', () => {
       where: { chatbotId: 'chatbot-1', status: { in: ['ACTIVE', 'WAITING'] } },
       data: { status: 'STOPPED', wakeAt: null, stopReason: 'Chatbot excluído', completedAt: expect.any(Date) },
     });
-    expect(updateChatbot).toHaveBeenCalledWith({ where: { id: 'chatbot-1' }, data: { status: 'ARCHIVED' } });
+    expect(updateChatbot).toHaveBeenCalledWith({ where: { id: 'chatbot-1' }, data: { status: 'ARCHIVED', isInstanceDefault: false } });
     expect(audit).toHaveBeenCalledWith({ data: expect.objectContaining({
       action: 'chatbot.deleted', entityType: 'Chatbot', entityId: 'chatbot-1',
     }) });
+  });
+});
+
+describe('vários chatbots no mesmo número', () => {
+  const auth = {
+    type: 'session' as const,
+    organizationId: 'organization-1',
+    userId: 'user-1',
+    name: 'Gabriel',
+    permissions: [{ resource: '*', action: '*', scope: 'ALL' as const }],
+  };
+
+  function setup(chatbot: Record<string, unknown>, currentDefault: { id: string } | null) {
+    const update = vi.fn().mockImplementation(async ({ data }) => ({ id: 'chatbot-ste', ...data }));
+    const updateMany = vi.fn().mockResolvedValue({ count: 1 });
+    const db = {
+      chatbot: {
+        findFirst: vi.fn().mockImplementation(async (query) => (query.where.isInstanceDefault ? currentDefault : chatbot)),
+        update,
+        updateMany,
+      },
+      chatbotSession: { updateMany: vi.fn().mockResolvedValue({ count: 0 }) },
+      auditLog: { create: vi.fn().mockResolvedValue({}) },
+      $transaction: vi.fn(async (operations: Array<Promise<unknown>>) => Promise.all(operations)),
+    };
+    return { service: new ChatbotsService(db as never), db, update, updateMany };
+  }
+
+  it('ativar um chatbot não pausa os outros do número e não tira o padrão existente', async () => {
+    const { service, update, updateMany } = setup({ id: 'chatbot-ste', instanceId: 'instance-1', status: 'PAUSED', publishedVersion: 1, versions: [] }, { id: 'chatbot-sga' });
+
+    await service.setStatus(auth, 'chatbot-ste', 'PUBLISHED');
+
+    expect(updateMany).not.toHaveBeenCalled();
+    expect(update).toHaveBeenCalledWith({ where: { id: 'chatbot-ste' }, data: { status: 'PUBLISHED' } });
+  });
+
+  it('o primeiro chatbot ativo do número vira o padrão', async () => {
+    const { service, update } = setup({ id: 'chatbot-ste', instanceId: 'instance-1', status: 'PAUSED', publishedVersion: 1, versions: [] }, null);
+
+    await service.setStatus(auth, 'chatbot-ste', 'PUBLISHED');
+
+    expect(update).toHaveBeenCalledWith({ where: { id: 'chatbot-ste' }, data: { status: 'PUBLISHED', isInstanceDefault: true } });
+  });
+
+  it('pausar tira o chatbot do padrão do número', async () => {
+    const { service, update } = setup({ id: 'chatbot-sga', instanceId: 'instance-1', status: 'PUBLISHED', publishedVersion: 3, versions: [] }, null);
+
+    await service.setStatus(auth, 'chatbot-sga', 'PAUSED');
+
+    expect(update).toHaveBeenCalledWith({ where: { id: 'chatbot-sga' }, data: { status: 'PAUSED', isInstanceDefault: false } });
+  });
+
+  it('troca o padrão do número somente para um chatbot ativo', async () => {
+    const active = setup({ id: 'chatbot-ste', instanceId: 'instance-1', status: 'PUBLISHED', publishedVersion: 1, versions: [] }, { id: 'chatbot-sga' });
+    vi.spyOn(active.service, 'get').mockResolvedValue({ id: 'chatbot-ste' } as never);
+
+    await active.service.setInstanceDefault(auth, 'chatbot-ste');
+
+    expect(active.updateMany).toHaveBeenCalledWith({
+      where: { instanceId: 'instance-1', isInstanceDefault: true, id: { not: 'chatbot-ste' } },
+      data: { isInstanceDefault: false },
+    });
+    expect(active.update).toHaveBeenCalledWith({ where: { id: 'chatbot-ste' }, data: { isInstanceDefault: true } });
+
+    const draft = setup({ id: 'chatbot-novo', instanceId: 'instance-1', status: 'DRAFT', publishedVersion: null, versions: [] }, null);
+    await expect(draft.service.setInstanceDefault(auth, 'chatbot-novo')).rejects.toThrow('Ative o chatbot');
   });
 });
 
