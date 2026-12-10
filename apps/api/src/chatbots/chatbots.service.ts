@@ -343,10 +343,11 @@ export class ChatbotsService {
       throw new BadRequestException('Blocos de atendimento por IA exigem o motor OpenAI');
     }
     if (chatbot.responseProvider === 'OPENAI') await this.assertOpenAiAvailable(auth.organizationId);
+    const becomesDefault = await this.needsInstanceDefault(chatbot.instanceId, id);
     await this.db.$transaction([
-      this.db.chatbot.updateMany({ where: { instanceId: chatbot.instanceId, status: 'PUBLISHED', id: { not: id } }, data: { status: 'PAUSED' } }),
+      ...this.clearInstanceDefault(chatbot.instanceId, id, becomesDefault),
       this.db.chatbotVersion.update({ where: { id: latest.id }, data: { publishedAt: new Date() } }),
-      this.db.chatbot.update({ where: { id }, data: { status: 'PUBLISHED', publishedVersion: latest.version } }),
+      this.db.chatbot.update({ where: { id }, data: { status: 'PUBLISHED', publishedVersion: latest.version, ...(becomesDefault ? { isInstanceDefault: true } : {}) } }),
       this.db.auditLog.create({ data: { organizationId: auth.organizationId, userId: auth.userId, action: 'chatbot.published', entityType: 'Chatbot', entityId: id, after: { version: latest.version, instanceId: chatbot.instanceId } } }),
     ]);
     return this.get(auth, id);
@@ -356,15 +357,50 @@ export class ChatbotsService {
     const chatbot = await this.getForMutation(auth, id);
     if (status === 'PUBLISHED' && !chatbot.publishedVersion) throw new BadRequestException('Publique uma versão antes de ativar o chatbot');
     if (status === 'PUBLISHED') {
-      await this.db.chatbot.updateMany({ where: { instanceId: chatbot.instanceId, status: 'PUBLISHED', id: { not: id } }, data: { status: 'PAUSED' } });
+      const becomesDefault = await this.needsInstanceDefault(chatbot.instanceId, id);
+      const results = await this.db.$transaction([
+        ...this.clearInstanceDefault(chatbot.instanceId, id, becomesDefault),
+        this.db.chatbot.update({ where: { id }, data: { status, ...(becomesDefault ? { isInstanceDefault: true } : {}) } }),
+      ]);
+      return results.at(-1) as Awaited<ReturnType<typeof this.db.chatbot.update>>;
     }
-    if (status !== 'PUBLISHED') {
-      await this.db.chatbotSession.updateMany({
-        where: { chatbotId: id, status: { in: ['ACTIVE', 'WAITING'] } },
-        data: { status: 'STOPPED', wakeAt: null, stopReason: status === 'ARCHIVED' ? 'Chatbot arquivado' : 'Chatbot pausado', completedAt: new Date() },
-      });
+    await this.db.chatbotSession.updateMany({
+      where: { chatbotId: id, status: { in: ['ACTIVE', 'WAITING'] } },
+      data: { status: 'STOPPED', wakeAt: null, stopReason: status === 'ARCHIVED' ? 'Chatbot arquivado' : 'Chatbot pausado', completedAt: new Date() },
+    });
+    return this.db.chatbot.update({ where: { id }, data: { status, isInstanceDefault: false } });
+  }
+
+  /**
+   * Vários chatbots podem ficar ativos no mesmo número: cada campanha escolhe o seu.
+   * O padrão do número responde as mensagens que não vêm de campanha.
+   */
+  async setInstanceDefault(auth: AuthContext, id: string) {
+    const chatbot = await this.getForMutation(auth, id);
+    if (chatbot.status !== 'PUBLISHED' || !chatbot.publishedVersion) {
+      throw new BadRequestException('Ative o chatbot antes de torná-lo o padrão do número');
     }
-    return this.db.chatbot.update({ where: { id }, data: { status } });
+    await this.db.$transaction([
+      ...this.clearInstanceDefault(chatbot.instanceId, id, true),
+      this.db.chatbot.update({ where: { id }, data: { isInstanceDefault: true } }),
+      this.db.auditLog.create({ data: { organizationId: auth.organizationId, userId: auth.userId, action: 'chatbot.instance_default', entityType: 'Chatbot', entityId: id, after: { instanceId: chatbot.instanceId } } }),
+    ]);
+    return this.get(auth, id);
+  }
+
+  /** Operações que removem a marca de padrão dos outros chatbots do número, quando `apply`. */
+  private clearInstanceDefault(instanceId: string, chatbotId: string, apply: boolean) {
+    return apply
+      ? [this.db.chatbot.updateMany({ where: { instanceId, isInstanceDefault: true, id: { not: chatbotId } }, data: { isInstanceDefault: false } })]
+      : [];
+  }
+
+  private async needsInstanceDefault(instanceId: string, chatbotId: string) {
+    const current = await this.db.chatbot.findFirst({
+      where: { instanceId, isInstanceDefault: true, status: 'PUBLISHED', id: { not: chatbotId } },
+      select: { id: true },
+    });
+    return !current;
   }
 
   async remove(auth: AuthContext, id: string) {
@@ -375,7 +411,7 @@ export class ChatbotsService {
         where: { chatbotId: id, status: { in: ['ACTIVE', 'WAITING'] } },
         data: { status: 'STOPPED', wakeAt: null, stopReason: 'Chatbot excluído', completedAt },
       }),
-      this.db.chatbot.update({ where: { id }, data: { status: 'ARCHIVED' } }),
+      this.db.chatbot.update({ where: { id }, data: { status: 'ARCHIVED', isInstanceDefault: false } }),
       this.db.auditLog.create({
         data: {
           organizationId: auth.organizationId,

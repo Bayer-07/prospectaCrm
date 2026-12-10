@@ -68,7 +68,22 @@ type Campaign = {
   _count?: { recipients: number };
 };
 type Instance = { id: string; name: string; status: string; phone?: string; warmupProfile?: { currentDailyCap: number; sentToday: number } };
-type CampaignChatbot = { id: string; name: string; status: string; responseProvider: string; instance: { id: string; name: string; status: string } };
+type CampaignChatbot = {
+  id: string;
+  name: string;
+  status: string;
+  responseProvider: string;
+  publishedVersion?: number | null;
+  isInstanceDefault?: boolean;
+  instance: { id: string; name: string; status: string };
+};
+
+function campaignChatbotLabel(chatbot: CampaignChatbot) {
+  const engine = chatbot.responseProvider === 'OPENAI' ? 'IA' : 'Regras';
+  if (chatbot.status === 'PUBLISHED') return `${chatbot.name} · ${engine}${chatbot.isInstanceDefault ? ' · padrão do número' : ''}`;
+  if (chatbot.status === 'PAUSED') return `${chatbot.name} · ${engine} · pausado, ative para usar`;
+  return `${chatbot.name} · ${engine} · rascunho, publique para usar`;
+}
 type CampaignContact = { id: string; name: string; phone?: string; email?: string };
 type DraftMessage = { id: string; content: string };
 type CsvPreview = {
@@ -719,7 +734,7 @@ function CampaignModal({ instances, onClose, onCreated }: Readonly<{ instances: 
   }, [csvFile, form.instanceId]);
 
   useEffect(() => {
-    if (form.chatbotId && !chatbots.data?.data.some((chatbot) => chatbot.id === form.chatbotId)) {
+    if (form.chatbotId && !chatbots.data?.data.some((chatbot) => chatbot.id === form.chatbotId && chatbot.status === 'PUBLISHED')) {
       setForm((current) => ({ ...current, chatbotId: '' }));
     }
   }, [chatbots.data, form.chatbotId]);
@@ -854,9 +869,9 @@ function CampaignModal({ instances, onClose, onCreated }: Readonly<{ instances: 
               disabled={chatbots.isLoading || !form.instanceId}
             >
               <option value="">Não iniciar um chatbot específico</option>
-              {(chatbots.data?.data || []).map((chatbot) => <option key={chatbot.id} value={chatbot.id}>{chatbot.name} · {chatbot.responseProvider === 'OPENAI' ? 'IA' : 'Regras'}</option>)}
+              {(chatbots.data?.data || []).map((chatbot) => <option key={chatbot.id} value={chatbot.id} disabled={chatbot.status !== 'PUBLISHED'}>{campaignChatbotLabel(chatbot)}</option>)}
             </select>
-            <small className="form-hint">O fluxo escolhido começa quando o contato responder à mensagem enviada pela campanha.</small>
+            <small className="form-hint">O fluxo escolhido começa quando o contato responder à mensagem enviada pela campanha. Cada campanha pode usar um chatbot diferente do mesmo número.</small>
           </label>
         </div>
       </section>

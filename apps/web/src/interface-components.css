@@ -458,3 +458,6 @@ td { font-size: var(--font-body); }
 .quick-reply-ai-toggle strong { font-size: var(--font-body); }
 .quick-reply-ai-toggle small { color: var(--muted); font-size: var(--font-secondary); line-height: 1.4; }
 .quick-reply-ai-settings .field { margin: 0; }
+
+/* Chatbot padrão do número (responde mensagens que não vêm de campanha) */
+.chatbot-default-badge { padding: 2px 8px; border-radius: 999px; background: var(--accent-soft); color: var(--accent-text); font-size: var(--font-caption); font-weight: 650; white-space: nowrap; }

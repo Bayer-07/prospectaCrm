@@ -335,12 +335,12 @@ export class CampaignsService {
     };
   }
 
+  /** Todos os chatbots do número; só os ativos (publicados) podem ser escolhidos na campanha. */
   async availableChatbots(auth: AuthContext, instanceId?: string) {
     return this.db.chatbot.findMany({
       where: {
         organizationId: auth.organizationId,
-        status: 'PUBLISHED',
-        publishedVersion: { not: null },
+        status: { not: 'ARCHIVED' },
         ...(instanceId ? { instanceId } : {}),
       },
       select: {
@@ -348,6 +348,8 @@ export class CampaignsService {
         name: true,
         status: true,
         responseProvider: true,
+        publishedVersion: true,
+        isInstanceDefault: true,
         instance: { select: { id: true, name: true, status: true } },
       },
       orderBy: [{ name: 'asc' }, { id: 'asc' }],

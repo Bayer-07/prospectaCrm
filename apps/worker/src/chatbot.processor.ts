@@ -159,9 +159,9 @@ export class ChatbotProcessor {
         organizationId: conversation.organizationId,
         status: 'PUBLISHED',
         publishedVersion: { not: null },
-        ...(selectedChatbotId ? { id: selectedChatbotId } : {}),
+        // Resposta de campanha ou sessão em andamento usa o chatbot dela; o resto vai para o padrão do número.
+        ...(selectedChatbotId ? { id: selectedChatbotId } : { isInstanceDefault: true }),
       },
-      ...(selectedChatbotId ? {} : { orderBy: { updatedAt: 'desc' as const } }),
       select: { id: true, publishedVersion: true, responseProvider: true },
     });
     if (!chatbot?.publishedVersion) return;

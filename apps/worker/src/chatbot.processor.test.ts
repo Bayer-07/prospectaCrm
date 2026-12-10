@@ -308,6 +308,26 @@ describe('espera do chatbot', () => {
     expect(findChatbot).not.toHaveBeenCalled();
   });
 
+  it('sem campanha nem sessão usa o chatbot padrão do número; resposta de campanha usa o chatbot dela', async () => {
+    const findChatbot = vi.fn().mockResolvedValue(null);
+    const db = {
+      message: { findUnique: vi.fn().mockResolvedValue(inboundMessage()) },
+      chatbot: { findFirst: findChatbot },
+    };
+    const processor = new ChatbotProcessor(db as never, { add: vi.fn() } as never, { add: vi.fn() } as never);
+
+    await processor.process({ data: { messageId: 'inbound-1' } } as never);
+    expect(findChatbot).toHaveBeenLastCalledWith(expect.objectContaining({
+      where: expect.objectContaining({ status: 'PUBLISHED', isInstanceDefault: true }),
+    }));
+
+    await processor.process({ data: { messageId: 'inbound-1', chatbotId: 'chatbot-ste' } } as never);
+    expect(findChatbot).toHaveBeenLastCalledWith(expect.objectContaining({
+      where: expect.objectContaining({ status: 'PUBLISHED', id: 'chatbot-ste' }),
+    }));
+    expect(findChatbot.mock.lastCall?.[0].where).not.toHaveProperty('isInstanceDefault');
+  });
+
   it('atribui a fila, remove atendente incompatível e continua para o próximo bloco', async () => {
     const updateConversation = vi.fn().mockResolvedValue({});
     const createEvent = vi.fn().mockResolvedValue({});

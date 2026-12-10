@@ -39,6 +39,10 @@ export class ChatbotsController {
   async status(@CurrentUser() auth: AuthContext, @Param('id') id: string, @Body() body: { status: 'PAUSED' | 'ARCHIVED' | 'PUBLISHED' }) { return { data: await this.chatbots.setStatus(auth, id, body.status) }; }
 
   @RequirePermission('workflows', 'write')
+  @Patch(':id/default')
+  async setDefault(@CurrentUser() auth: AuthContext, @Param('id') id: string) { return { data: await this.chatbots.setInstanceDefault(auth, id) }; }
+
+  @RequirePermission('workflows', 'write')
   @Delete(':id')
   async remove(@CurrentUser() auth: AuthContext, @Param('id') id: string) { return { data: await this.chatbots.remove(auth, id) }; }
 }
