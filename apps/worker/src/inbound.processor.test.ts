@@ -398,6 +398,17 @@ describe('respostas recebidas pela Evolution', () => {
     ])).toBe('chatbot-new');
   });
 
+  it('usa o chatbot da campanha quando a resposta chega no meio da sequência de bolhas', () => {
+    const campaign = { skipRemainingMessagesOnReply: true, chatbotId: 'chatbot-ste', createdAt: new Date('2026-12-10') };
+    expect(campaignChatbotForReply([
+      { id: 'sending', campaignId: 'campaign-ste', status: 'QUEUED', lastBubblePosition: 0, campaign },
+      { id: 'old', campaignId: 'campaign-sga', status: 'READ', campaign: { ...campaign, chatbotId: 'chatbot-sga', createdAt: new Date('2026-12-01') } },
+    ])).toBe('chatbot-ste');
+    expect(campaignChatbotForReply([
+      { id: 'not-sent', campaignId: 'campaign-ste', status: 'QUEUED', lastBubblePosition: -1, campaign },
+    ])).toBeNull();
+  });
+
   it('extrai o ID da mensagem citada no contextInfo do evento', () => {
     expect(evolutionReplyProviderMessageId({
       contextInfo: {
