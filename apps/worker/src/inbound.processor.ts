@@ -554,6 +554,8 @@ type CampaignReplyCandidate = {
   id: string;
   campaignId: string;
   status: MessageStatus;
+  /** Última bolha da campanha já enviada a este contato; -1 enquanto nenhuma saiu. */
+  lastBubblePosition?: number;
   campaign: {
     skipRemainingMessagesOnReply: boolean;
     instanceId?: string | null;
@@ -562,9 +564,17 @@ type CampaignReplyCandidate = {
   };
 };
 
+/**
+ * Chatbot da campanha que o contato está respondendo. O envio só vira SENT depois da última bolha,
+ * então um envio QUEUED que já mandou ao menos uma bolha também conta: respostas automáticas
+ * chegam no meio da sequência e não podem cair no chatbot padrão do número.
+ */
 export function campaignChatbotForReply(recipients: CampaignReplyCandidate[]) {
   return [...recipients]
-    .filter((recipient) => ['SENT', 'DELIVERED', 'READ'].includes(recipient.status) && Boolean(recipient.campaign.chatbotId))
+    .filter((recipient) => Boolean(recipient.campaign.chatbotId) && (
+      ['SENT', 'DELIVERED', 'READ'].includes(recipient.status)
+      || (recipient.status === 'QUEUED' && (recipient.lastBubblePosition ?? -1) >= 0)
+    ))
     .sort((left, right) => (right.campaign.createdAt?.getTime() || 0) - (left.campaign.createdAt?.getTime() || 0))
     .map((recipient) => recipient.campaign.chatbotId || null)
     .find(Boolean) || null;
@@ -1226,6 +1236,7 @@ export class InboundProcessor {
           id: true,
           campaignId: true,
           status: true,
+          lastBubblePosition: true,
           campaign: { select: { skipRemainingMessagesOnReply: true, instanceId: true, chatbotId: true, createdAt: true } },
         },
       });
