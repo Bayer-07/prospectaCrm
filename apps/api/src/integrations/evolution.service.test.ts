@@ -284,7 +284,7 @@ describe('conexões do WhatsApp', () => {
         expiresInSeconds: 30,
       });
       expect(calls('/instance/restart/fixo')).toHaveLength(1);
-      expect(calls('/instance/restart/fixo')[0][1]).toEqual(expect.objectContaining({ method: 'PUT' }));
+      expect(calls('/instance/restart/fixo')[0][1]).toEqual(expect.objectContaining({ method: 'POST' }));
       expect(calls('/instance/logout/fixo')).toHaveLength(0);
       expect(calls('/instance/delete/fixo')).toHaveLength(0);
     });
