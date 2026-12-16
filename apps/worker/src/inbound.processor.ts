@@ -1624,10 +1624,18 @@ export class InboundProcessor {
         await this.mergeConversationInto(tx, canonical, duplicate);
       }
       conversationId = canonical.id;
+      // A atualização de status prova que este LID é da conversa. Sem gravá-lo, uma mensagem que
+      // chegue depois só com o LID (sem telefone) não acha a conversa e vira um contato novo sem número.
+      const lidJid = providerJids.find((jid) => jid.endsWith('@lid'));
+      const learnsLid = Boolean(lidJid) && !canonical.remoteJid.endsWith('@lid');
+      const knownPhoneJid = canonical.phoneJid
+        || providerPhoneJid
+        || (canonical.remoteJid.endsWith('@s.whatsapp.net') ? canonical.remoteJid : null);
       await tx.conversation.update({
         where: { id: canonical.id },
         data: {
-          ...(providerPhoneJid && !canonical.phoneJid ? { phoneJid: providerPhoneJid } : {}),
+          ...(knownPhoneJid && !canonical.phoneJid ? { phoneJid: knownPhoneJid } : {}),
+          ...(learnsLid ? { remoteJid: lidJid } : {}),
         },
       });
     });
