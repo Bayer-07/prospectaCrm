@@ -191,6 +191,42 @@ describe('endereçamento de mensagens com LID', () => {
 
     expect(tx.message.updateMany).toHaveBeenCalledWith({ where: { conversationId: 'conversation-lid' }, data: { conversationId: 'conversation-phone' } });
     expect(tx.conversation.delete).toHaveBeenCalledWith({ where: { id: 'conversation-lid' } });
+    expect(tx.conversation.update).toHaveBeenLastCalledWith({ where: { id: 'conversation-phone' }, data: { remoteJid: '83953759293475@lid' } });
+  });
+
+  it('grava o LID revelado por uma atualização de status na conversa que ainda usa o telefone', async () => {
+    const conversation = {
+      id: 'conversation-phone',
+      instanceId: 'instance-1',
+      contactId: 'contact-1',
+      remoteJid: '554588312336@s.whatsapp.net',
+      phoneJid: null,
+      contact: { id: 'contact-1', phone: '+554588312336' },
+    };
+    const tx = {
+      message: { update: vi.fn() },
+      conversation: {
+        findUnique: vi.fn().mockResolvedValue(conversation),
+        findMany: vi.fn().mockResolvedValue([]),
+        update: vi.fn().mockResolvedValue({}),
+      },
+    };
+    const db = {
+      message: {
+        findUnique: vi.fn().mockResolvedValue({ id: 'message-1', conversationId: conversation.id, status: 'SENT', deliveredAt: null, readAt: null }),
+      },
+      $transaction: vi.fn((callback: (client: typeof tx) => unknown) => callback(tx)),
+    };
+    const processor = new InboundProcessor(db as never, undefined, {} as never);
+
+    await (processor as unknown as { messageUpdate(instanceId: string, payload: object): Promise<unknown> }).messageUpdate('instance-1', {
+      data: { keyId: '3EB04B918C35DD7D23D60C', fromMe: true, status: 'SERVER_ACK', remoteJid: '257663829024838@lid' },
+    });
+
+    expect(tx.conversation.update).toHaveBeenCalledWith({
+      where: { id: 'conversation-phone' },
+      data: { phoneJid: '554588312336@s.whatsapp.net', remoteJid: '257663829024838@lid' },
+    });
   });
 });
 
