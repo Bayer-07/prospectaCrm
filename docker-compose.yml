@@ -201,12 +201,12 @@ services:
       - evolution_instances:/evolution/instances
 
   evolution:
-    image: ${EVOLUTION_CUSTOM_IMAGE:-bzs-one/evolution-api:2.3.7-link-preview}
+    image: ${EVOLUTION_CUSTOM_IMAGE:-bzs-one/evolution-api:2.3.8-link-preview}
     build:
       context: .
       dockerfile: infra/evolution/Dockerfile
       args:
-        EVOLUTION_SOURCE_REF: ${EVOLUTION_SOURCE_REF:-cd800f2976e1e5b682fbf86a01ee4d85ae61f370}
+        EVOLUTION_SOURCE_REF: ${EVOLUTION_SOURCE_REF:-182c255ae351ff31043d7d6b872799b809338c42}
     restart: unless-stopped
     env_file: .env
     environment:
@@ -230,7 +230,9 @@ services:
       DATABASE_SAVE_MESSAGE_UPDATE: "true"
       DATABASE_SAVE_DATA_CONTACTS: "true"
       DATABASE_SAVE_DATA_CHATS: "true"
-      DATABASE_SAVE_DATA_HISTORIC: "false"
+      # Guarda o histórico que o WhatsApp envia ao parear. Sem isso, mensagens
+      # recebidas enquanto a sessão estava fora do ar não podem ser recuperadas.
+      DATABASE_SAVE_DATA_HISTORIC: "true"
       CACHE_REDIS_ENABLED: "true"
       CACHE_REDIS_URI: redis://evolution-redis:6379/0
       CACHE_REDIS_PREFIX_KEY: evolution
