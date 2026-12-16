@@ -354,7 +354,7 @@ export class EvolutionService {
 
   async restart(auth: AuthContext, id: string) {
     const instance = await this.getInstance(auth, id);
-    const result = await this.request(`/instance/restart/${encodeURIComponent(instance.instanceKey)}`, { method: 'PUT' });
+    const result = await this.request(`/instance/restart/${encodeURIComponent(instance.instanceKey)}`, { method: 'POST' });
     const providerError = this.providerFailureMessage(result);
     if (providerError) {
       throw new BadGatewayException({ message: 'A Evolution API não conseguiu reiniciar esta conexão', details: providerError });
@@ -2044,7 +2044,7 @@ export class EvolutionService {
 
   private async restartProviderPairing(instanceKey: string) {
     try {
-      const result = await this.request(`/instance/restart/${encodeURIComponent(instanceKey)}`, { method: 'PUT' });
+      const result = await this.request(`/instance/restart/${encodeURIComponent(instanceKey)}`, { method: 'POST' });
       const providerError = this.providerFailureMessage(result);
       if (providerError) console.warn('[evolution:fresh-qr] A Evolution recusou reiniciar o pareamento.', { instanceKey, error: providerError });
     } catch (error) {
