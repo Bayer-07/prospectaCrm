@@ -9,6 +9,7 @@
     "verify:smtp": "node --env-file-if-exists=../../.env --import tsx src/verify-smtp-campaign.ts",
     "verify:gmail": "pnpm verify:smtp",
     "replay:evolution": "node --env-file-if-exists=../../.env --import tsx src/replay-evolution-events.ts",
+    "recover:evolution": "node --env-file-if-exists=../../.env --import tsx src/recover-evolution-history.ts",
     "repair:media": "node --env-file-if-exists=../../.env --import tsx src/repair-inbound-media.ts",
     "build": "tsc -p tsconfig.build.json",
     "start": "node dist/main.js",

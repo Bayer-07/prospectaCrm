@@ -1,4 +1,4 @@
-ARG EVOLUTION_SOURCE_REF=cd800f2976e1e5b682fbf86a01ee4d85ae61f370
+ARG EVOLUTION_SOURCE_REF=182c255ae351ff31043d7d6b872799b809338c42
 
 FROM node:24-alpine AS builder
 
@@ -24,7 +24,7 @@ RUN git apply --check /tmp/link-preview.patch \
     && ./Docker/scripts/generate_database.sh \
     && npm run build
 
-FROM evoapicloud/evolution-api:v2.3.7
+FROM evoapicloud/evolution-api:v2.3.8
 
 COPY --chown=node:node --from=builder /evolution/dist /evolution/dist
 
@@ -33,4 +33,4 @@ RUN chown -R node:node /evolution
 USER node
 
 LABEL org.opencontainers.image.title="BZS One Evolution API"
-LABEL org.opencontainers.image.description="Evolution API 2.3.7 com geração determinística de prévias de links"
+LABEL org.opencontainers.image.description="Evolution API 2.3.8 com geração determinística de prévias de links"
