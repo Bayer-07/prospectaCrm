@@ -328,6 +328,27 @@ describe('espera do chatbot', () => {
     expect(findChatbot.mock.lastCall?.[0].where).not.toHaveProperty('isInstanceDefault');
   });
 
+  it('conversa que volta depois de encerrada continua com o chatbot que já a atendia', async () => {
+    const ended = { id: 'session-1', chatbotId: 'chatbot-ste', versionId: 'version-1', status: 'COMPLETED', currentNodeId: 'end', lastInboundMessageId: 'inbound-old', wakeAt: null, context: {} };
+    const findChatbot = vi.fn().mockResolvedValue(null);
+    const db = {
+      message: { findUnique: vi.fn().mockResolvedValue(inboundMessage(ended)) },
+      chatbot: { findFirst: findChatbot },
+    };
+    const processor = new ChatbotProcessor(db as never, { add: vi.fn() } as never, { add: vi.fn() } as never);
+
+    await processor.process({ data: { messageId: 'inbound-1' } } as never);
+
+    // Primeiro tenta o chatbot anterior; como saiu do ar (null), cai no padrão do número.
+    expect(findChatbot.mock.calls[0][0].where).toEqual(expect.objectContaining({ status: 'PUBLISHED', id: 'chatbot-ste' }));
+    expect(findChatbot.mock.calls[1][0].where).toEqual(expect.objectContaining({ status: 'PUBLISHED', isInstanceDefault: true }));
+
+    findChatbot.mockClear();
+    findChatbot.mockResolvedValueOnce({ id: 'chatbot-ste', publishedVersion: null, responseProvider: 'OPENAI' });
+    await processor.process({ data: { messageId: 'inbound-1' } } as never);
+    expect(findChatbot).toHaveBeenCalledTimes(1);
+  });
+
   it('atribui a fila, remove atendente incompatível e continua para o próximo bloco', async () => {
     const updateConversation = vi.fn().mockResolvedValue({});
     const createEvent = vi.fn().mockResolvedValue({});

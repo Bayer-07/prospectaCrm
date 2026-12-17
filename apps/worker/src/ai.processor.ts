@@ -3,6 +3,7 @@ import type { Job, Queue } from 'bullmq';
 import { Prisma, type AiGenerationType, type ConversationAiGeneration, type Message, type PrismaClient } from '@prisma/client';
 import {
   contactTemplateVariables,
+  extractSharedWhatsappContacts,
   nextSendingWindowTime,
   renderPromptTemplateVariables,
   renderTemplateVariables,
@@ -346,12 +347,17 @@ function inputText(value: unknown) {
   return typeof value === 'string' ? value : '';
 }
 
-function messageLine(message: TranscriptMessage) {
+export function messageLine(message: TranscriptMessage) {
   const actor = message.direction === 'INBOUND' ? 'Cliente' : 'BZS';
   const material = objectValue(objectValue(message.payload).aiMaterial as Prisma.JsonValue | undefined);
   const materialTitle = typeof material.title === 'string' ? `[Material enviado: ${material.title}] ` : '';
   const body = message.transcriptionText || message.text || (message.media.length ? `[Mídia: ${message.media.map((media) => media.filename).join(', ')}]` : '');
-  const content = `${materialTitle}${body}`.trim() || `[${message.type}]`;
+  // O texto de um cartão de contato é só o nome: sem o número, a IA pedia de novo o que já recebeu.
+  const sharedContacts = message.type === 'contact' ? extractSharedWhatsappContacts(message.payload) : [];
+  const contactCard = sharedContacts.length
+    ? `[Contato compartilhado: ${sharedContacts.map((contact) => `${contact.name}, ${contact.phone}`).join('; ')}]`
+    : '';
+  const content = `${materialTitle}${contactCard || body}`.trim() || `[${message.type}]`;
   return `${message.createdAt.toISOString()} | ${actor}: ${content}`;
 }
 

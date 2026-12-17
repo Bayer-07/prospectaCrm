@@ -153,17 +153,24 @@ export class ChatbotProcessor {
       ? conversation.chatbotSession.chatbotId
       : undefined;
     const selectedChatbotId = requestedChatbotId || activeSessionChatbotId;
-    const chatbot = await this.db.chatbot.findFirst({
+    const findPublishedChatbot = (where: { id: string } | { isInstanceDefault: true }) => this.db.chatbot.findFirst({
       where: {
         instanceId: conversation.instanceId,
         organizationId: conversation.organizationId,
         status: 'PUBLISHED',
         publishedVersion: { not: null },
-        // Resposta de campanha ou sessão em andamento usa o chatbot dela; o resto vai para o padrão do número.
-        ...(selectedChatbotId ? { id: selectedChatbotId } : { isInstanceDefault: true }),
+        ...where,
       },
       select: { id: true, publishedVersion: true, responseProvider: true },
     });
+    // Resposta de campanha ou sessão em andamento usa o chatbot dela. Uma conversa que volta depois de
+    // encerrada continua com o chatbot que já a atendia (o contato do STE não pode cair no do SGA);
+    // só sem nenhum, ou se ele saiu do ar, vai para o padrão do número.
+    const previousChatbotId = conversation.chatbotSession?.chatbotId;
+    const chatbot = selectedChatbotId
+      ? await findPublishedChatbot({ id: selectedChatbotId })
+      : (previousChatbotId ? await findPublishedChatbot({ id: previousChatbotId }) : null)
+        ?? await findPublishedChatbot({ isInstanceDefault: true });
     if (!chatbot?.publishedVersion) return;
     const version = await this.db.chatbotVersion.findUnique({
       where: { chatbotId_version: { chatbotId: chatbot.id, version: chatbot.publishedVersion } },

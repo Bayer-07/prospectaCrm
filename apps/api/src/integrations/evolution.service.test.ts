@@ -916,11 +916,11 @@ describe('transferência entre filas', () => {
       conversation: { findFirst: vi.fn().mockResolvedValue(current), update },
       team: { findFirst: vi.fn().mockResolvedValue({ id: 'team-new', name: 'Gerência', color: '#123456' }) },
       user: { findFirst: vi.fn().mockResolvedValue(assignee), findMany: vi.fn().mockResolvedValue([{ id: 'user-3' }]) },
-      chatbotSession: { updateMany: vi.fn().mockResolvedValue({ count: 1 }) },
+      chatbotSession: { updateMany: vi.fn().mockResolvedValue({ count: 1 }), findUnique: vi.fn().mockResolvedValue(null) },
       conversationAiGeneration: { updateMany: vi.fn().mockResolvedValue({ count: 1 }) },
       conversationEvent: { create: vi.fn().mockResolvedValue({ id: 'event-1' }) },
       conversationFollowUp: { updateMany: vi.fn().mockResolvedValue({ count: 0 }) },
-      task: { updateMany: vi.fn().mockResolvedValue({ count: 0 }) },
+      task: { updateMany: vi.fn().mockResolvedValue({ count: 0 }), create: vi.fn().mockResolvedValue({}), findUnique: vi.fn().mockResolvedValue(null) },
       notification: { create: vi.fn().mockResolvedValue({}), createMany: vi.fn().mockResolvedValue({ count: 1 }) },
       $transaction: vi.fn(async (operations: Array<Promise<unknown>>) => Promise.all(operations)),
     };
@@ -949,6 +949,40 @@ describe('transferência entre filas', () => {
       teamMemberships: { some: { teamId: 'team-new' } },
     } }));
     expect(db.notification.createMany).toHaveBeenCalledWith({ data: [expect.objectContaining({ userId: 'user-3', type: 'conversation.queued' })] });
+  });
+
+  it('transforma em tarefa a retomada que o chatbot tinha combinado com o contato', async () => {
+    const { db, realtime } = transferDependencies({ id: 'user-2', name: 'Marina' });
+    db.chatbotSession.findUnique.mockResolvedValue({
+      status: 'WAITING',
+      context: { aiFollowUp: { kind: 'scheduled', at: '2099-01-04T13:00:00.000Z', reason: 'Retomar no próximo ano' } },
+      conversation: { contactId: 'contact-1', contact: { name: 'Secretaria de Faxinal' } },
+    });
+    const service = new EvolutionService(db as never, {} as never, {} as never, realtime as never);
+    await service.assign(auth, 'conversation-1', 'user-2', 'team-new');
+    expect(db.task.create).toHaveBeenCalledWith({ data: expect.objectContaining({
+      assigneeId: 'user-2',
+      teamId: 'team-new',
+      contactId: 'contact-1',
+      dueAt: new Date('2099-01-04T13:00:00.000Z'),
+      title: 'Retomar conversa · Secretaria de Faxinal',
+      description: expect.stringContaining('Retomar no próximo ano'),
+    }) });
+    expect(db.conversationEvent.create).toHaveBeenCalledWith({ data: expect.objectContaining({ type: 'chatbot_follow_up_task' }) });
+  });
+
+  it('não cria tarefa para retomada já passada, de outro tipo ou de chatbot já parado', async () => {
+    for (const session of [
+      { status: 'WAITING', context: { aiFollowUp: { kind: 'scheduled', at: '2000-01-01T00:00:00.000Z' } } },
+      { status: 'WAITING', context: { aiFollowUp: { kind: 'nudge', at: '2099-01-01T00:00:00.000Z' } } },
+      { status: 'STOPPED', context: { aiFollowUp: { kind: 'scheduled', at: '2099-01-01T00:00:00.000Z' } } },
+    ]) {
+      const { db, realtime } = transferDependencies({ id: 'user-2', name: 'Marina' });
+      db.chatbotSession.findUnique.mockResolvedValue({ ...session, conversation: { contactId: 'contact-1', contact: { name: 'X' } } });
+      const service = new EvolutionService(db as never, {} as never, {} as never, realtime as never);
+      await service.assign(auth, 'conversation-1', 'user-2', 'team-new');
+      expect(db.task.create).not.toHaveBeenCalled();
+    }
   });
 
   it('recusa fila que não pertence ao atendente escolhido', async () => {
