@@ -11,6 +11,7 @@ import {
   nextAiFollowUp,
   aiMaterialsInstructions,
   materialMessageType,
+  messageLine,
   splitTranscript,
   validateChatbotDecision,
   validateFollowUpSuggestion,
@@ -832,3 +833,14 @@ describe('pontuação das mensagens da IA', () => {
   });
 });
 
+describe('messageLine', () => {
+  it('mostra à IA o nome e o número do cartão de contato, não só o nome', () => {
+    const line = messageLine({
+      id: 'm1', direction: 'INBOUND', type: 'contact', text: 'Adroaldo Onibus',
+      transcriptionStatus: null, transcriptionText: null, transcriptionError: null,
+      createdAt: new Date('2026-12-17T16:05:00Z'), media: [],
+      payload: { message: { contactMessage: { vcard: 'BEGIN:VCARD\nVERSION:3.0\nN:Onibus;Adroaldo;;;\nFN:Adroaldo Onibus\nTEL;type=CELL;waid=554699039439:+55 46 9903-9439\nEND:VCARD' } } },
+    });
+    expect(line).toBe('2026-12-17T16:05:00.000Z | Cliente: [Contato compartilhado: Adroaldo Onibus, +5546999039439]');
+  });
+});

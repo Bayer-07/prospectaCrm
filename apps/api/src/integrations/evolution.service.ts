@@ -3,6 +3,7 @@ import { Queue } from 'bullmq';
 import { createHash, randomUUID } from 'node:crypto';
 import type { Prisma } from '@prisma/client';
 import { contactTemplateVariables, isOptOutMessage, normalizeEvolutionInstanceStatus, renderTemplateVariables, type EvolutionInstanceStatus } from '@prospecta/contracts';
+import { projectTaskActivity } from '@prospecta/database';
 import { authTeamIds, permissionScope, scopedWhere } from '../auth/data-scope.js';
 import type { AuthContext } from '../auth/types.js';
 import { firstLinkInText } from '../crm/link-preview.service.js';
@@ -1178,6 +1179,7 @@ export class EvolutionService {
       ? `${auth.name} transferiu o atendimento para ${assignee.name} na fila ${team?.name || 'Sem fila'}`
       : `${auth.name} transferiu o atendimento para a fila ${team?.name || 'Sem fila'}`;
     const stopReason = 'Atendimento transferido manualmente';
+    const retomada = await this.chatbotRetomadaTask(auth, id, assigneeId, team?.id || null);
     const [updated] = await this.db.$transaction([
       this.db.conversation.update({ where: { id }, data: {
         assigneeId,
@@ -1202,6 +1204,7 @@ export class EvolutionService {
         previousTeamId: conversation.teamId,
         teamId: team?.id || null,
       }),
+      ...(retomada?.operations || []),
       ...(assigneeId && assignee ? [
         this.db.conversationFollowUp.updateMany({
           where: { conversationId: id, status: { in: ['SCHEDULED', 'RUNNING'] } },
@@ -1235,9 +1238,52 @@ export class EvolutionService {
         actionUrl: `/inbox/${id}`,
       })) });
     }
+    if (retomada) await projectTaskActivity(this.db, retomada.taskId, 'AUTOMATION');
     this.realtime.notifyOrganization(auth.organizationId, 'inbox.updated', { conversationId: id });
-    if (assigneeId) this.realtime.notifyOrganization(auth.organizationId, 'tasks.updated', { conversationId: id });
+    if (assigneeId || retomada) this.realtime.notifyOrganization(auth.organizationId, 'tasks.updated', { conversationId: id });
     return updated;
+  }
+
+  /**
+   * O chatbot pode ter combinado com o contato uma retomada numa data (por exemplo, "me chama em
+   * janeiro"). Quando uma pessoa transfere ou encerra o atendimento, o chatbot para e essa retomada
+   * deixaria de acontecer sem ninguém saber: vira uma tarefa para quem fica com a conversa.
+   */
+  private async chatbotRetomadaTask(auth: AuthContext, conversationId: string, assigneeId: string | null, teamId: string | null) {
+    if (!auth.userId) return null;
+    const session = await this.db.chatbotSession.findUnique({
+      where: { conversationId },
+      select: { status: true, context: true, conversation: { select: { contactId: true, contact: { select: { name: true } } } } },
+    });
+    if (!session || !['ACTIVE', 'WAITING', 'HANDED_OFF'].includes(session.status)) return null;
+    const context = session.context && typeof session.context === 'object' && !Array.isArray(session.context)
+      ? session.context as Record<string, unknown>
+      : {};
+    const followUp = context.aiFollowUp && typeof context.aiFollowUp === 'object' ? context.aiFollowUp as Record<string, unknown> : {};
+    if (followUp.kind !== 'scheduled' || typeof followUp.at !== 'string') return null;
+    const dueAt = new Date(followUp.at);
+    if (Number.isNaN(dueAt.getTime()) || dueAt.getTime() <= Date.now()) return null;
+    const reason = typeof followUp.reason === 'string' ? followUp.reason.trim() : '';
+    const when = new Intl.DateTimeFormat('pt-BR', { timeZone: 'America/Sao_Paulo', dateStyle: 'short', timeStyle: 'short' }).format(dueAt);
+    const taskId = randomUUID();
+    return {
+      taskId,
+      operations: [
+        this.db.task.create({ data: {
+          id: taskId,
+          organizationId: auth.organizationId,
+          teamId,
+          assigneeId,
+          createdById: auth.userId,
+          contactId: session.conversation.contactId,
+          title: `Retomar conversa · ${session.conversation.contact.name}`,
+          description: `O chatbot combinou com o contato retomar a conversa em ${when}${reason ? ` (${reason})` : ''}. Como o atendimento saiu do chatbot, a retomada não será enviada automaticamente.`,
+          dueAt,
+          priority: 'MEDIUM',
+        } }),
+        this.conversationEvent(auth, conversationId, 'chatbot_follow_up_task', `A retomada combinada pelo chatbot para ${when} virou uma tarefa`, { taskId }),
+      ],
+    };
   }
 
   private async resolveConversationAssignee(auth: AuthContext, assigneeId: string | null, teamId: string | null) {
@@ -1394,6 +1440,9 @@ export class EvolutionService {
       && Boolean(nextAssigneeId)
       && nextAssigneeId !== conversation.assigneeId;
     const event = conversationStatusEvent(auth.name, conversation.status, nextStatus, tookOwnership);
+    const retomada = nextStatus === 'CLOSED'
+      ? await this.chatbotRetomadaTask(auth, id, conversation.assigneeId || auth.userId || null, nextTeamId)
+      : null;
     const [updated] = await this.db.$transaction([
       this.db.conversation.update({
         where: { id },
@@ -1408,6 +1457,7 @@ export class EvolutionService {
           team: { select: { id: true, name: true, color: true, isDefault: true } },
         },
       }),
+      ...(retomada?.operations || []),
       ...(nextStatus === 'CLOSED' ? [this.db.chatbotSession.updateMany({
         where: { conversationId: id, status: { in: ['ACTIVE', 'WAITING', 'HANDED_OFF', 'STOPPED'] } },
         data: { status: 'COMPLETED' as const, wakeAt: null, stopReason: 'Atendimento encerrado por um usuário', completedAt: new Date() },
@@ -1436,8 +1486,9 @@ export class EvolutionService {
         }),
       ] : []),
     ]);
+    if (retomada) await projectTaskActivity(this.db, retomada.taskId, 'AUTOMATION');
     this.realtime.notifyOrganization(auth.organizationId, 'inbox.updated', { conversationId: id });
-    if (tookOwnership) this.realtime.notifyOrganization(auth.organizationId, 'tasks.updated', { conversationId: id });
+    if (tookOwnership || retomada) this.realtime.notifyOrganization(auth.organizationId, 'tasks.updated', { conversationId: id });
     return updated;
   }
 
