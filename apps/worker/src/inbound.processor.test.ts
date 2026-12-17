@@ -220,13 +220,48 @@ describe('endereçamento de mensagens com LID', () => {
     const processor = new InboundProcessor(db as never, undefined, {} as never);
 
     await (processor as unknown as { messageUpdate(instanceId: string, payload: object): Promise<unknown> }).messageUpdate('instance-1', {
-      data: { keyId: '3EB04B918C35DD7D23D60C', fromMe: true, status: 'SERVER_ACK', remoteJid: '257663829024838@lid' },
+      data: { keyId: '3EB04B918C35DD7D23D60C', fromMe: true, status: 'DELIVERY_ACK', remoteJid: '257663829024838@lid' },
     });
 
     expect(tx.conversation.update).toHaveBeenCalledWith({
       where: { id: 'conversation-phone' },
       data: { phoneJid: '554588312336@s.whatsapp.net', remoteJid: '257663829024838@lid' },
     });
+  });
+
+  it('não grava o LID do SERVER_ACK, que é do nosso próprio número', async () => {
+    const conversation = {
+      id: 'conversation-phone',
+      instanceId: 'instance-1',
+      contactId: 'contact-1',
+      remoteJid: '555596891207@s.whatsapp.net',
+      phoneJid: '555596891207@s.whatsapp.net',
+      contact: { id: 'contact-1', phone: '+555596891207' },
+    };
+    const tx = {
+      message: { update: vi.fn() },
+      conversation: {
+        findUnique: vi.fn().mockResolvedValue(conversation),
+        findMany: vi.fn().mockResolvedValue([]),
+        update: vi.fn().mockResolvedValue({}),
+      },
+    };
+    const db = {
+      message: {
+        findUnique: vi.fn().mockResolvedValue({ id: 'message-1', conversationId: conversation.id, status: 'PENDING', deliveredAt: null, readAt: null }),
+      },
+      $transaction: vi.fn((callback: (client: typeof tx) => unknown) => callback(tx)),
+    };
+    const processor = new InboundProcessor(db as never, undefined, {} as never);
+    const update = (status: string, remoteJid: string) => (processor as unknown as {
+      messageUpdate(instanceId: string, payload: object): Promise<unknown>;
+    }).messageUpdate('instance-1', { data: { keyId: '3EB07D8F46594B099DFD5F', fromMe: true, status, remoteJid } });
+
+    await update('SERVER_ACK', '58738710982911@lid');
+    await update('ERROR', '58738710982911:99@hosted.lid');
+
+    expect(tx.conversation.findMany).not.toHaveBeenCalled();
+    expect(tx.conversation.update).not.toHaveBeenCalled();
   });
 });
 

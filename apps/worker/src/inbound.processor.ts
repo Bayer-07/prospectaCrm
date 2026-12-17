@@ -1579,8 +1579,11 @@ export class InboundProcessor {
     const currentStatus = storedMessageDeliveryStatus(message);
     const status = advanceEvolutionMessageStatus(currentStatus, incomingStatus);
     const now = new Date();
-    const providerJids = evolutionMessageJids(data);
-    const providerPhoneJid = evolutionMessagePhoneJid(data);
+    // Só a entrega e a leitura vêm do aparelho do contato. O SERVER_ACK (e o ERROR) traz o LID
+    // do nosso próprio número: aprender com ele faria a conversa enviar para nós mesmos.
+    const fromRecipient = incomingStatus === 'DELIVERED' || incomingStatus === 'READ';
+    const providerJids = fromRecipient ? evolutionMessageJids(data) : [];
+    const providerPhoneJid = fromRecipient ? evolutionMessagePhoneJid(data) : null;
     const deliveredAt = !message.deliveredAt && (incomingStatus === 'DELIVERED' || incomingStatus === 'READ') ? now : undefined;
     const readAt = !message.readAt && incomingStatus === 'READ' ? now : undefined;
     const needsMessageUpdate = message.status !== status || Boolean(deliveredAt) || Boolean(readAt);
